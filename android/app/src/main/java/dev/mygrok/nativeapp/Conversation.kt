@@ -85,19 +85,30 @@ import org.json.JSONObject
     }
 }
 
-@Composable internal fun ConversationTurn(vm: Client, turn: JSONObject, save: (JSONObject,String) -> Unit) {
+@Composable internal fun ConversationMessage(vm: Client, turn: JSONObject, side: String, save: (JSONObject,String) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (vm.state.optJSONObject("match")?.optString("id") == turn.getString("id"))
-            Text("查找结果", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-        Surface(Modifier.align(Alignment.End).fillMaxWidth(.88f), shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.primaryContainer) {
-            SelectionContainer { Text(turn.getString("q"), Modifier.padding(16.dp)) }
+        val match = vm.state.optJSONObject("match")
+        val target = match ?: vm.state.optJSONObject("target")
+        val label = if (side == "q") "提问" else "回复"
+        val badges = buildList {
+            if (target != null && target.optString("id") == turn.getString("id") && target.optString("side") == side)
+                add(if (match != null) "查找结果" else "已定位到$label")
+            if (side in turn.optString("marks")) add("★ 已收藏$label")
         }
-        Versions(vm,turn,"q",save)
+        if (badges.isNotEmpty()) Text(badges.joinToString(" · "), color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelLarge)
         val info = turn.optJSONObject("info")
-        info?.optJSONArray("files")?.let { names ->
-            Text("附件 · " + List(names.length()) { names.getString(it) }.joinToString("、"),
-                style=MaterialTheme.typography.labelMedium)
+        if (side == "q") {
+            Surface(Modifier.align(Alignment.End).fillMaxWidth(.88f), shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.primaryContainer) {
+                SelectionContainer { Text(turn.getString("q"), Modifier.padding(16.dp)) }
+            }
+            Versions(vm,turn,"q",save)
+            info?.optJSONArray("files")?.let { names ->
+                Text("附件 · " + List(names.length()) { names.getString(it) }.joinToString("、"),
+                    style=MaterialTheme.typography.labelMedium)
+            }
+            return@Column
         }
         Response(turn)
         Versions(vm,turn,"a",save)
@@ -190,6 +201,7 @@ import org.json.JSONObject
     val review = initial.getBoolean("review")
     val defaults = vm.chat.isEmpty()
     var prompt by remember(initial) { mutableStateOf(initial.getString("prompt")) }
+    var follow by remember(initial) { mutableStateOf(vm.state.optBoolean("follow", true)) }
     var rounds by remember(initial) { mutableIntStateOf(initial.getInt("rounds")) }
     val bytes = remember(prompt) { prompt.encodeToByteArray().size }
     val idle = vm.busy.isEmpty()
@@ -211,16 +223,28 @@ import org.json.JSONObject
             Text("0 到 20 轮，最多 256 KiB。不会删除本地历史。", style = MaterialTheme.typography.bodySmall)
         }
     }
+    if (defaults) Surface(onClick = { follow = !follow }, enabled = idle,
+        shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("自动跟随新回复", style = MaterialTheme.typography.titleMedium)
+                Text("应用到此账号的所有对话，生成时可随时暂停。", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked = follow, onCheckedChange = null)
+        }
+    }
     Button({
         val value = JSONObject().put("prompt", prompt).put("rounds", rounds)
-        vm.execute(command("context", vm.owner, vm.chat).put("context", value)
+        val cmd = command("context", vm.owner, vm.chat).put("context", value)
+        if (defaults) cmd.put("follow", follow)
+        vm.execute(cmd
             .put("page", vm.state.optInt("page")).put("before", vm.state.optString("before"))
             .put("search", vm.state.optString("search")))
     }, modifier = Modifier.fillMaxWidth(), enabled = idle && bytes <= 8192) {
         Text(if (review && prompt.isNotBlank()) "确认并启用" else "保存设置")
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        TextButton({ prompt = ""; rounds = 20 }, enabled = idle) { Text("恢复默认") }
+        TextButton({ prompt = ""; rounds = 20; follow = true }, enabled = idle) { Text("恢复默认") }
         TextButton({ vm.panel = "" }, enabled = idle) { Text("取消") }
     }
 }

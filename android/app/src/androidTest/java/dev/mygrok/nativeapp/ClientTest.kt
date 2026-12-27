@@ -19,12 +19,14 @@ class ClientTest {
         ui.waitUntil(15000) {ui.onAllNodesWithText("Testing").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("默认设置").performClick()
         ui.onNodeWithText("系统提示词").performTextInput("Use plain language")
+        ui.onNodeWithText("自动跟随新回复").performScrollTo().performClick()
         ui.onNodeWithText("保存设置").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
         val client = ui.runOnIdle { androidx.lifecycle.ViewModelProvider(ui.activity)[Client::class.java] }
         ui.waitUntil(15000) { client.busy.isEmpty() }
         ui.runOnIdle {
             Assert.assertEquals("", client.error)
             Assert.assertEquals("", client.panel)
+            Assert.assertFalse(client.state.getBoolean("follow"))
             Assert.assertEquals("Use plain language", client.state.getJSONObject("context").getString("prompt"))
         }
         ui.onNodeWithText("保存设置").assertDoesNotExist()
@@ -134,6 +136,20 @@ class ClientTest {
         ui.waitUntil(15000) { client.busy.isEmpty() && client.state.optString("folder").isEmpty() }
         ui.onNodeWithText("Notes").performScrollTo().performClick()
         ui.waitUntil(15000) { client.busy.isEmpty() && client.panel.isEmpty() }
+        ui.onNodeWithText("更多").performClick()
+        ui.onNodeWithText("收藏回复").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.state.getJSONArray("turns").getJSONObject(0).optString("marks") == "a" }
+        ui.onNodeWithText("历史").performClick()
+        ui.onNodeWithText("消息收藏").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "index" }
+        ui.onNodeWithText("回复 · Notes").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.state.optJSONObject("target")?.optString("side") == "a" }
+        ui.onNodeWithText("已定位到回复", substring = true).assertExists()
+        ui.onNodeWithText("对话设置").performClick()
+        ui.onNodeWithText("对话目录").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "index" }
+        ui.onNodeWithText("1  question").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.state.optJSONObject("target")?.optString("side") == "q" }
         ui.onNodeWithText("对话设置").performClick()
         ui.onNodeWithText("查找当前对话").performClick()
         ui.onNodeWithText("查找内容").performTextInput("answer")
@@ -147,6 +163,9 @@ class ClientTest {
         ui.onNodeWithText("删除此轮").performClick()
         ui.onNodeWithText("取消").performClick()
         ui.onNodeWithText("下一版").assertExists()
+        ui.onNodeWithText("更多").performClick()
+        ui.onNodeWithText("取消收藏回复").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.state.getJSONArray("turns").getJSONObject(0).optString("marks").isEmpty() }
         ui.runOnIdle { client.draft = "unsent" }
         ui.onNodeWithText("更多").performClick()
         ui.onNodeWithText("引用回复").performClick()

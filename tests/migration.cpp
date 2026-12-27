@@ -9,7 +9,9 @@ using namespace native::detail;
 
 Text fixture(bool hasPin=true){
     Db db(":memory:");
-    db.exec("CREATE TABLE ConversationEntity(id TEXT PRIMARY KEY,title TEXT,update_at INTEGER,is_pinned INTEGER);"
+    // Db creates Native's model favorites. The old app used the same name for node references.
+    db.exec("DROP TABLE favorites;"
+            "CREATE TABLE ConversationEntity(id TEXT PRIMARY KEY,title TEXT,update_at INTEGER,is_pinned INTEGER);"
             "CREATE TABLE message_node(conversation_id TEXT,node_index INTEGER,messages TEXT,select_index INTEGER);"
             "INSERT INTO ConversationEntity VALUES('a','旧版测试',1,1);");
     if(!hasPin) db.exec("ALTER TABLE ConversationEntity DROP COLUMN is_pinned");

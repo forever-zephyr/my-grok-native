@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.KeyboardOptions
@@ -172,6 +173,10 @@ class Client(app: Application) : AndroidViewModel(app) {
         execute(command("send",owner,chat).put("text",draft).put("fork",fork)
             .put("tools",JSONArray(tools.toList())).put("files",JSONArray(files.map { it.name })))
     }
+    var messageIndex by mutableStateOf(JSONObject())
+        private set
+    fun loadIndex(saved: Boolean, page: Int = 0) =
+        execute(command("index", owner, chat).put("saved", saved).put("page", page))
     fun history(query: String, page: Int = 0) = execute(command("view", owner, chat)
         .put("history", true).put("search",query).put("page",page))
     fun readPage(before: String) = execute(command("view",owner,chat).put("before",before))
@@ -257,6 +262,21 @@ class Client(app: Application) : AndroidViewModel(app) {
                         val ids = result.getJSONArray("models")
                         models = List(ids.length()) { ids.getString(it) }
                     }
+                    op == "index" -> {
+                        messageIndex = result
+                        panel = "index"
+                    }
+                    op == "mark" -> {
+                        // Only replace the edited row. Retain search, cursor and scroll position.
+                        val turns = state.getJSONArray("turns")
+                        val index = turns.rows().indexOfFirst { it.getString("id") == result.getString("turn") }
+                        if (index >= 0) {
+                            val old = turns.getJSONObject(index)
+                            turns.put(index, JSONObject(old, old.keys().asSequence().toList().toTypedArray())
+                                .put("marks", result.getString("marks")))
+                            state = JSONObject(state, state.keys().asSequence().toList().toTypedArray())
+                        }
+                    }
                     op == "quote" -> {
                         restoreDraft(result)
                         quoteFocus = true
@@ -275,6 +295,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                             tools=emptySet()
                             restoreDraft(result)
                         }
+                        messageIndex = JSONObject()
                         state = result
                         panel = when {
                             op == "favorite" -> "models"
@@ -358,9 +379,35 @@ class MainActivity : ComponentActivity() {
             vm.quoteFocus = false
         }
     }
-    LaunchedEffect(vm.chat, turns.size, sending, vm.state.optString("before"), match) {
-        if (turns.isNotEmpty() || sending) list.scrollToItem(if (sending) turns.size else turns.lastIndex)
+    val target = vm.state.optJSONObject("target") ?: match
+    val scope = rememberCoroutineScope()
+    var following by remember { mutableStateOf(true) }
+    var wasSending by remember { mutableStateOf(false) }
+    val dragged by list.interactionSource.collectIsDraggedAsState()
+    val end = turns.size * 2 + if (sending) 1 else 0
+    LaunchedEffect(vm.chat, turns.size, sending, vm.state.optString("before"), target) {
+        val finished = wasSending && !sending
+        wasSending = sending
+        if (sending) {
+            following = vm.state.optBoolean("follow", true)
+            list.scrollToItem(turns.size * 2)
+        } else if (turns.isNotEmpty()) {
+            when {
+                finished && following -> list.scrollToItem(end)
+                finished -> Unit // Keep the reader's current anchor as Markdown replaces the stream.
+                target != null -> list.scrollToItem(turns.lastIndex * 2 + if (target.optString("side") == "a") 1 else 0)
+                else -> list.scrollToItem(turns.lastIndex * 2)
+            }
+        }
     }
+    LaunchedEffect(sending, dragged, following) {
+        if (!sending) return@LaunchedEffect
+        if (dragged) following = false
+        else if (following) snapshotFlow { vm.partial.length }.collect {
+            if (following && !list.isScrollInProgress) list.requestScrollToItem(end)
+        }
+    }
+    val awayFromEnd by remember { derivedStateOf { list.canScrollForward } }
     Scaffold(modifier = Modifier.imePadding(), topBar = {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             FilledTonalButton({vm.panel = "accounts"}, Modifier.weight(1f), enabled = idle) {
@@ -388,7 +435,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (!sending && match != null) MatchBar(vm, match)
+            if (sending) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (following) "正在跟随回复" else "已暂停滚动，回复仍在生成", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall)
+                    FilledTonalButton({ following = !following }) {
+                        Text(if (following) "暂停跟随" else "继续跟随")
+                    }
+                }
+            } else if (match != null) MatchBar(vm, match)
             else if (!sending && (vm.state.optBoolean("older") || vm.state.optString("before").isNotEmpty())) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     if (vm.state.optBoolean("older")) TextButton({vm.readPage(turns.first().getString("id"))},
@@ -435,15 +490,22 @@ class MainActivity : ComponentActivity() {
                     } else Text("只在本机保存文字草稿。切换对话后，附件需重新选择。")
                 }
             } else {
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    items(turns, key = { it.getString("id") }) { turn ->
-                        ConversationTurn(vm, turn) { task, name ->
-                            vm.pendingFile = task
-                            try { attachment.launch(name) }
-                            catch (_: Exception) { vm.pendingFile=null; vm.error="无法打开保存位置选择器" }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(Modifier.fillMaxSize(), state = list) {
+                        items(turns.size * 2, key = { i -> turns[i / 2].getString("id") + if (i % 2 == 0) "q" else "a" }) { i ->
+                            ConversationMessage(vm, turns[i / 2], if (i % 2 == 0) "q" else "a") { task, name ->
+                                vm.pendingFile = task
+                                try { attachment.launch(name) }
+                                catch (_: Exception) { vm.pendingFile=null; vm.error="无法打开保存位置选择器" }
+                            }
                         }
+                        if (sending) item(key = "stream") { Turn(vm.draft, vm.partial.ifEmpty { "正在连接…" }) }
+                        item(key = "end") { Spacer(Modifier.height(1.dp)) }
                     }
-                    if (sending) item { Turn(vm.draft, vm.partial.ifEmpty { "正在连接…" }) }
+                    if (!sending && awayFromEnd) {
+                        FilledTonalButton({ scope.launch { list.scrollToItem(end) } },
+                            Modifier.align(Alignment.BottomEnd).padding(6.dp)) { Text("本页底部 ↓") }
+                    }
                 }
             }
             if(vm.fork.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically) {
@@ -464,18 +526,25 @@ class MainActivity : ComponentActivity() {
     }
     if (vm.panel.isNotEmpty()) {
         ModalBottomSheet(onDismissRequest={if(idle) vm.panel=""}, sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp).imePadding(),
+            val panelScroll = key(vm.panel, vm.messageIndex) { rememberScrollState() }
+            Column(Modifier.fillMaxWidth().verticalScroll(panelScroll).padding(horizontal=20.dp).imePadding(),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 when(vm.panel) {
                     "tools" -> ToolSheet(vm)
                     "models" -> ChooseModel(vm)
                     "context" -> ContextSettings(vm)
+                    "index" -> key(vm.messageIndex) { MessageIndex(vm) }
                     "find" -> FindPanel(vm)
                     "title" -> {
                         var title by remember { mutableStateOf(vm.state.getString("title")) }
                         Text("对话设置", style=MaterialTheme.typography.headlineSmall)
-                        FilledTonalButton({ vm.panel = "find" }, enabled = idle && turns.isNotEmpty()) {
-                            Text("查找当前对话")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton({ vm.panel = "find" }, enabled = idle && turns.isNotEmpty()) {
+                                Text("查找当前对话")
+                            }
+                            FilledTonalButton({ vm.loadIndex(false) }, enabled = idle && turns.isNotEmpty()) {
+                                Text("对话目录")
+                            }
                         }
                         val context = vm.state.getJSONObject("context")
                         FilledTonalButton({ vm.panel = "context" }, enabled = idle) {

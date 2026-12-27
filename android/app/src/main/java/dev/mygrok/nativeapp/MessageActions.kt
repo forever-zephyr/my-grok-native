@@ -100,6 +100,15 @@ private fun Client.findTurn(query: String, direction: String = "") {
             DropdownMenuItem(text = { Text("引用回复") }, onClick = { quote("a") })
             DropdownMenuItem(text = { Text("引用提问") }, onClick = { quote("q") })
             DropdownMenuItem(text = { Text("复制提问") }, onClick = { menu = false; copy(turn.getString("q"), "提问") })
+            for (side in listOf("a", "q")) {
+                val marked = side in turn.optString("marks")
+                val label = if (side == "a") "回复" else "提问"
+                DropdownMenuItem(text = { Text(if (marked) "取消收藏$label" else "收藏$label") }, onClick = {
+                    menu = false
+                    vm.execute(command("mark", vm.owner, vm.chat).put("turn", id)
+                        .put("side", side).put("enabled", !marked))
+                })
+            }
             DropdownMenuItem(text = { Text("删除此轮", color = MaterialTheme.colorScheme.error) },
                 onClick = { menu = false; deleting = true })
         }
@@ -127,7 +136,7 @@ private fun Client.findTurn(query: String, direction: String = "") {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(turn.getString("q"), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("本机将删除这轮问答、所有候选版本及该轮恢复的附件。标题、草稿中的引用、其他轮次和独立分支会保留。删除后无法撤销。")
+                Text("本机将删除这轮问答、收藏、所有候选版本及该轮恢复的附件。标题、草稿中的引用、其他轮次和独立分支会保留。删除后无法撤销。")
             }
         },
         confirmButton = { TextButton({
@@ -135,4 +144,39 @@ private fun Client.findTurn(query: String, direction: String = "") {
             vm.execute(vm.atPage("deleteTurn").put("turn", id))
         }, enabled = idle) { Text("确认删除", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton({ deleting = false }) { Text("取消") } })
+}
+
+@Composable internal fun MessageIndex(vm: Client) {
+    val index = vm.messageIndex
+    val saved = index.getBoolean("saved")
+    val page = index.getInt("page")
+    val rows = index.getJSONArray("items").rows()
+    val idle = vm.busy.isEmpty()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(if (saved) "消息收藏" else "对话目录", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+        TextButton({ vm.panel = if (saved) "history" else "title" }, enabled = idle) { Text("返回") }
+    }
+    Text(if (saved) "此账号的全部文件夹 · 最近收藏在前" else "按提问定位 · 最新在前",
+        style = MaterialTheme.typography.bodySmall)
+    if (rows.isEmpty()) Text("在回复下方点「更多」，可分别收藏提问和回复。")
+    if (page > 0 || index.getBoolean("more")) Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton({ vm.loadIndex(saved, page - 1) }, enabled = idle && page > 0) { Text("上一页") }
+        Text("第 ${page + 1} 页")
+        TextButton({ vm.loadIndex(saved, page + 1) }, enabled = idle && index.getBoolean("more")) { Text("下一页") }
+    }
+    rows.forEachIndexed { i, row ->
+        val side = row.getString("side")
+        Surface(onClick = {
+            vm.execute(command("jump", vm.owner, row.getString("chat"))
+                .put("turn", row.getString("turn")).put("side", side))
+        }, enabled = idle, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                if (saved) Text((if (side == "q") "提问" else "回复") + " · " + row.getString("title"),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text((if (saved) "" else "${page * 30 + i + 1}  ") + row.getString("preview"),
+                    maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
 }

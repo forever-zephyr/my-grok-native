@@ -51,6 +51,7 @@ internal fun JSONObject.folderName(id: String = optString("folder")): String {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(if (selecting) "已选 ${selected.size} 条" else "对话历史", Modifier.weight(1f),
             style = MaterialTheme.typography.headlineSmall)
+        if (!selecting) TextButton({ vm.loadIndex(true) }, enabled = idle) { Text("消息收藏") }
         TextButton({ selecting = !selecting; selected = emptySet() }, enabled = idle && rows.isNotEmpty()) {
             Text(if (selecting) "取消选择" else "批量整理")
         }
