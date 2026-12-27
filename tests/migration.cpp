@@ -7,11 +7,12 @@ using namespace native;
 using namespace native::detail;
 #define CHECK(x) do{if(!(x)) throw std::runtime_error("failed on line "+std::to_string(__LINE__));}while(false)
 
-Text fixture(){
+Text fixture(bool hasPin=true){
     Db db(":memory:");
     db.exec("CREATE TABLE ConversationEntity(id TEXT PRIMARY KEY,title TEXT,update_at INTEGER,is_pinned INTEGER);"
             "CREATE TABLE message_node(conversation_id TEXT,node_index INTEGER,messages TEXT,select_index INTEGER);"
             "INSERT INTO ConversationEntity VALUES('a','旧版测试',1,1);");
+    if(!hasPin) db.exec("ALTER TABLE ConversationEntity DROP COLUMN is_pinned");
     auto message=[](Text role,Text text){
         return Json{{"role",role},{"parts",Json::array({{{"type","text"},{"text",text}}})}};
     };
@@ -72,6 +73,8 @@ int main(){
     auto earlier=db(view.dump());
     CHECK(earlier.at("older")==false && earlier["turns"].size()==2);
     CHECK(earlier["turns"][1]["q"]=="1" && latest["turns"][0]["q"]=="2");
+    auto unpinned=db("IMPORT\n"+fixture(false));
+    CHECK(unpinned.at("chats")[0].at("pinned")==false);
     std::remove(path);
     std::cout<<"Legacy ZIP import, selected branch and rollback passed\n";
 }
