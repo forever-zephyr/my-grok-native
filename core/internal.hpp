@@ -70,6 +70,10 @@ struct Db {
              "CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
              "owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,model TEXT NOT NULL,title TEXT NOT NULL);"
              "CREATE INDEX IF NOT EXISTS by_owner ON chats(owner);"
+             "CREATE TABLE IF NOT EXISTS drafts(owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,"
+             "chat TEXT REFERENCES chats(id) ON DELETE CASCADE,body TEXT NOT NULL,fork TEXT NOT NULL,previous TEXT NOT NULL);"
+             "CREATE UNIQUE INDEX IF NOT EXISTS draft_slot ON drafts(owner,ifnull(chat,''));"
+             "CREATE INDEX IF NOT EXISTS draft_chat ON drafts(chat);"
              "CREATE TABLE IF NOT EXISTS profile_context(owner TEXT PRIMARY KEY NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,"
              "prompt TEXT NOT NULL,rounds INTEGER NOT NULL,review INTEGER NOT NULL);"
              "CREATE TABLE IF NOT EXISTS chat_context(chat TEXT PRIMARY KEY NOT NULL REFERENCES chats(id) ON DELETE CASCADE,"
@@ -127,6 +131,10 @@ inline Text modelId(const Json& j) {
 }
 Text addChat(Db&,const Text&,const Text&,const Text&);
 Text addTurn(Db&,const Text&,const Text&,const Text&,const Json& info=Json::object());
+void storeDraft(Db&,const Text& owner,const Text& chat,const Json&);
+Json loadDraft(Db&,const Text& owner,const Text& chat);
+void consumeDraft(Db&,const Text& owner,const Text& chat,const Text& fork,const Text& submitted);
+Json starters();
 Json snapshot(Db&,Text,const Text&,int,const Text& search="",const Text& before="");
 Json favoriteModels(Db&,const Text&);
 Text transcript(Db&,const Text& owner,const Text& chat);

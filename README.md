@@ -14,7 +14,7 @@ My Grok 的独立轻量版，使用 C++17 共享聊天、账号、网络和存�
 4. 切换账号时，列表只显示当前账号的对话。新建对话使用该账号的默认模型，旧对话保留原模型，也能单独切换。Windows 支持 `Ctrl+Enter` 发送、`Ctrl+N` 新建对话。
 5. 「退出账号」清除本机保存的密钥和代理认证，保留历史。「删除账号」同时删除该账号的本地对话。需要在服务端撤销密钥时，请到官方控制台操作。
 
-**API 独立计费**。当前版本使用[官方 API](https://docs.grok.com/developers/quickstart)，尚未接入个人订阅 OAuth、GitHub 登录或网页会话。0.5.0 支持按账号和对话设置上下文、旧版候选消息与附件迁移、图片、文档、指定的服务端工具和系统语音。暂不支持其他模型提供商。
+**API 独立计费**。当前版本使用[官方 API](https://docs.grok.com/developers/quickstart)，尚未接入个人订阅 OAuth、GitHub 登录或网页会话。0.6.0 支持本地文字草稿、快捷开场、按账号和对话设置上下文、旧版候选消息与附件迁移、图片、文档、指定的服务端工具和系统语音。暂不支持其他模型提供商。
 
 Actions 提供测试构建。Windows 程序未做代码签名。Android 使用运行器生成的临时测试签名，不同构建可能无法直接覆盖安装，升级前请先导出备份。请勿将测试构建当作正式签名版本分发。
 
@@ -26,6 +26,15 @@ Actions 提供测试构建。Windows 程序未做代码签名。Android 使用�
 - API Key 与代理认证分别按账号保护。Android 使用 Android Keystore 的 AES-GCM，Windows 使用当前用户的 DPAPI。账号名称、代理地址与历史存储于本地 SQLite，**聊天内容未加密**。Android 放在应用私有的 noBackupFilesDir，Windows 放在 `%LOCALAPPDATA%\MyGrokNative\chat.db`。
 - 只将完整成功的一问一答写入历史。停止、断线或响应不完整时保留输入，停止本地请求无法撤销已发生的 API 用量。
 - 历史列表每页 50 条，每次最多加载 50 轮、2 MiB，可逐页查看更早消息并回到最新。发送时最多带最近 20 轮、256 KiB 的完整上下文。单次输入上限 64 KiB，回答上限 1 MiB。这些限制按 UTF-8 字节数计算。
+
+## 草稿与快捷开场
+
+- 新对话可以选择「讲解一个概念」「润色文字」或「制定计划」。选择后只会填入输入框，补充内容再点发送。已有输入或附件时不会覆盖。
+- 每个账号的空白新对话有一个草稿位，每条已有对话也有自己的草稿。停笔约半秒后自动保存，切换前会等待保存完成。重新打开对应账号或对话即可接着写。账号列表和历史列表会提示哪些地方有草稿。
+- 编辑旧提问时，分支草稿和原来的输入分开保存。取消分支会还原原输入，分支发送成功后回到原对话也能找到原输入。普通发送成功后清除对应草稿，失败和停止时保留文字。
+- **文字草稿明文保存在本机 SQLite**，不会进入历史搜索、JSON 备份或 Markdown。切换后请重新选择附件和工具。退出账号保留本地数据，删除对话或账号会同时删除对应草稿。清空普通输入框即可删除该草稿。
+
+设计参考了 RikkaHub 3.4.1 的 [ChatVM](https://github.com/rikkahub/rikkahub/blob/3.4.1/app/src/main/java/me/rerere/rikkahub/ui/pages/chat/ChatVM.kt) 和 [ChatDraftStore](https://github.com/rikkahub/rikkahub/blob/3.4.1/app/src/main/java/me/rerere/rikkahub/data/files/ChatDraftStore.kt)。快捷开场沿用旧版 My Grok 的三项操作，双端共用 [C++ 实现](core/drafts.cpp)。
 
 ## 系统提示词与历史轮数
 

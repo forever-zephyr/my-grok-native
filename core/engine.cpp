@@ -192,6 +192,12 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         Text op=field(j,"op",16), owner=j.value("owner",""), chat=j.value("chat","");
         int page=j.value("page",0);
         require(page>=0 && page<=100000 && owner.size()<=32 && chat.size()<=32);
+        if(op=="draft"){
+            d.exec("BEGIN IMMEDIATE");
+            storeDraft(d,owner,chat,j);
+            d.exec("COMMIT");
+            return {{"saved",true}};
+        }
         if(op=="attachment"){
             d.exec("BEGIN");
             auto bytes=recoveredFile(d,j);
@@ -287,6 +293,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             cleanupFailed=!attachments.cleanup();
             if(cancel) throw Error{cleanupFailed?"已停止，临时文档删除失败，请在官方文件管理中核对":"已停止，输入已保留"};
             d.exec("BEGIN IMMEDIATE");
+            consumeDraft(d,owner,chat,anchor,j.at("text").get_ref<const Text&>());
             if(chat.empty()){
                 chat=addChat(d,owner,model,titleFor(q));
                 // Freeze only the instructions actually used for the first answer.

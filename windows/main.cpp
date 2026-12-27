@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <chrono>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -21,7 +23,7 @@ namespace fs = std::filesystem;
 enum Control {
     Accounts=100, Add, Edit, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
-    SwitchModel, Favorite, Earlier, Latest, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
+    SwitchModel, Favorite, Earlier, Latest, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
 };
 constexpr UINT Finished=WM_APP+1;
@@ -104,7 +106,68 @@ void stopSpeech(){
     KillTimer(win,2);KillTimer(win,3);
     set(Dictate,"听写");set(ReadAloud,"朗读");
 }
+// Debounce on the window thread. At most one SQLite draft write is in flight.
+// Navigation takes ownership of that write and waits off the UI thread.
+bool draftDirty=false,restoring=false;
+std::future<bool> draftWrite;
+
+Json captureDraft(){
+    if(!draftDirty || from(state,"owner").empty()) return nullptr;
+    return {{"op","draft"},{"owner",state.at("owner")},{"chat",state.at("chat")},
+            {"text",value(Draft)},{"fork",anchor},{"previous",beforeEdit}};
+}
+bool persistDraft(const Json& task){
+    try {
+        return run(path,task.dump(),{},{},stop).value("saved",false);
+    }catch(...){return false;}
+}
+void showStarters(){
+    bool available=!busy && current().value("ready",false) && attachments.empty() &&
+                   GetWindowTextLengthW(controls[Draft])==0;
+    for(int id:{Explain,Polish,Plan}) EnableWindow(controls[id],available);
+}
+void draftChanged(){
+    if(restoring || busy || from(state,"owner").empty()) return;
+    draftDirty=true;
+    SetTimer(win,4,500,nullptr);
+    showStarters();
+}
+void saveWhenIdle(){
+    KillTimer(win,4);
+    if(busy) return;
+    if(draftWrite.valid()){
+        if(draftWrite.wait_for(std::chrono::seconds(0))!=std::future_status::ready){
+            SetTimer(win,4,100,nullptr);
+            return;
+        }
+        if(!draftWrite.get() && !draftDirty){
+            draftDirty=true;
+            set(Status,"草稿保存失败，输入已保留。请检查存储空间。");
+            return;
+        }
+    }
+    if(draftDirty){
+        auto task=captureDraft();
+        if(task.is_null()) return;
+        try {
+            draftWrite=std::async(std::launch::async,persistDraft,std::move(task));
+            draftDirty=false;
+            SetTimer(win,4,150,nullptr);
+        }catch(...){set(Status,"草稿保存失败，输入已保留。");}
+    }
+}
+void restoreDraft(const Json& saved){
+    restoring=true;
+    anchor=from(saved,"fork");
+    beforeEdit=from(saved,"previous");
+    set(Draft,from(saved,"text"));
+    msg(Draft,EM_SETSEL,-1,-1);
+    set(Send,anchor.empty()?"发送":"发分支");
+    restoring=false;
+    draftDirty=false;
+}
 void mediaLabels(){
+    showStarters();
     set(Attach,attachments.empty()?"＋ 附件":"附件 ("+std::to_string(attachments.size())+")");
     set(ToolsButton,enabledTools.empty()?"联网与工具":"工具已选 "+std::to_string(enabledTools.size()));
 }
@@ -167,6 +230,19 @@ void layout(){
         place(TurnList,x,h-189,right-315,250);
         place(EditTurn,w-324,h-191,67,34);place(Regenerate,w-251,h-191,89,34);
         place(CopyTurn,w-156,h-191,60,34);place(CancelFork,w-90,h-191,74,34);
+        const bool starters=from(state,"chat").empty() && current().value("ready",false) &&
+                            state.contains("starters") && state.at("starters").size()==3;
+        for(int id:{TurnList,EditTurn,Regenerate,CopyTurn,CancelFork})
+            ShowWindow(controls[id],starters?SW_HIDE:SW_SHOW);
+        int width=(right-12)/3;
+        for(int id:{Explain,Polish,Plan}){
+            ShowWindow(controls[id],starters?SW_SHOW:SW_HIDE);
+            if(starters){
+                set(id,from(state.at("starters")[id-Explain],"title"));
+                place(id,x+(id-Explain)*(width+6),h-191,width,34);
+            }
+        }
+        showStarters();
         place(Draft,x,h-138,w-x-120,90);place(Send,w-108,h-138,92,90);
         bool any=!from(state,"owner").empty();
         for(int id:{PinChat,ChatTitle,RenameTitle,TurnList,EditTurn,Regenerate,CopyTurn,ReadAloud})
@@ -213,12 +289,14 @@ void populateModels(const Text& model,bool filtering=false){
 void render(){
     msg(Accounts,CB_RESETCONTENT);msg(History,LB_RESETCONTENT);
     for(auto& p:state.at("accounts")){
-        auto name=wide(from(p,"name")+(p.value("ready",false)?"":" · 待填密钥"));
+        auto name=wide(from(p,"name")+(p.value("ready",false)?"":" · 待填密钥")+
+                       (p.value("hasDraft",false)?" · 新对话有草稿":""));
         auto idx=msg(Accounts,CB_ADDSTRING,0,(LPARAM)name.c_str());
         if(p.at("id")==state.at("owner")) msg(Accounts,CB_SETCURSEL,idx);
     }
     for(auto& c:state.at("chats")){
-        auto title=wide((c.value("pinned",false)?"[置顶] ":"")+from(c,"title"));
+        auto title=wide(Text(c.value("hasDraft",false)?"[草稿] ":"")+
+                        (c.value("pinned",false)?"[置顶] ":"")+from(c,"title"));
         auto idx=msg(History,LB_ADDSTRING,0,(LPARAM)title.c_str());
         if(c.at("id")==state.at("chat")) msg(History,LB_SETCURSEL,idx);
     }
@@ -325,6 +403,9 @@ void writeBackup(const fs::path& file,const Buffer& contents){
 void begin(Json cmd,fs::path file={}){
     if(busy) return;
     stopSpeech();
+    KillTimer(win,4);
+    auto draft=captureDraft();
+    draftDirty=false;
     operation=from(cmd,"op");busy=true;stop=false;pending.clear();
     if(operation=="version") selectedVersionTurn=from(cmd,"turn");
     if(operation=="send"){
@@ -335,8 +416,20 @@ void begin(Json cmd,fs::path file={}){
     if(operation=="models") set(settings?Fetch:ModelList,"停止");
     set(Status,"正在处理…");layout();
     SetTimer(win,1,65,nullptr);
-    worker=std::thread([cmd=std::move(cmd),file,paths=operation=="send"?attachments:std::vector<fs::path>{}]{
+    worker=std::thread([cmd=std::move(cmd),file,draft=std::move(draft),prior=std::move(draftWrite),paths=operation=="send"?attachments:std::vector<fs::path>{}]() mutable {
         try{
+            bool saved=!prior.valid() || prior.get();
+            if(!draft.is_null()) saved=persistDraft(draft);
+            if(!saved){
+                completed={{"draftFailed",true},{"error","草稿保存失败，输入已保留。请检查存储空间。"}};
+                PostMessageW(win,Finished,0,0);
+                return;
+            }
+            if(operation=="flush"){
+                completed=Json::object();
+                PostMessageW(win,Finished,0,0);
+                return;
+            }
             Text raw=cmd.dump();
             if(operation=="import"){
                 if(fs::file_size(file)>MaxFile) throw Error{"文件超过 16 MiB"};
@@ -362,6 +455,15 @@ void begin(Json cmd,fs::path file={}){
 }
 void finish(){
     worker.join();busy=false;KillTimer(win,1);
+    if(completed.value("draftFailed",false)){
+        draftDirty=true;
+        if(closing){
+            if(MessageBoxW(win,L"草稿未能保存。仍要退出吗？",L"My Grok",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES){
+                closing=false;
+                ShowWindow(win,SW_SHOW);
+            }
+        }
+    }
     if(closing){DestroyWindow(win);return;}
     set(Send,anchor.empty()?"发送":"发分支");set(Fetch,"获取模型");set(ModelList,"刷新");
     if(completed.contains("error")){
@@ -383,7 +485,7 @@ void finish(){
         if(accountChanged) catalog=Json::array();
         if(operation=="send" || accountChanged || completed.at("chat")!=state.at("chat")){
             attachments.clear();enabledTools.clear();mediaLabels();
-            anchor.clear();beforeEdit.clear();set(Draft,"");set(Send,"发送");
+            restoreDraft(completed.at("draft"));
         }
         state=std::move(completed);settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();
         set(Status,operation=="import"?"已追加导入，请核对代理并补填 API Key":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   普通发送继续最新对话");
@@ -496,6 +598,20 @@ void action(int id,int code){
     auto owner=from(state,"owner"),chat=from(state,"chat");
     int page=state.at("page").get<int>();
     switch(id){
+    case Draft:
+        if(code==EN_CHANGE) draftChanged();
+        break;
+    case Explain:case Polish:case Plan:{
+        if(!from(state,"chat").empty() || !current().value("ready",false) ||
+           !attachments.empty() || GetWindowTextLengthW(controls[Draft]) || !state.contains("starters")) break;
+        const auto& choices=state.at("starters");
+        if(choices.size()!=3) break;
+        set(Draft,from(choices[id-Explain],"prompt"));
+        msg(Draft,EM_SETSEL,-1,-1);
+        draftChanged();
+        SetFocus(controls[Draft]);
+        break;
+    }
     case TurnList:
         if(code==CBN_SELCHANGE) layout();
         break;
@@ -606,7 +722,7 @@ void action(int id,int code){
         if(!current().value("ready",false)){set(Status,"请先为当前账号填写密钥");break;}
         if(anchor.empty()) beforeEdit=value(Draft);
         anchor=from(turn,"id");
-        set(Draft,from(turn,"q"));set(Send,"发分支");layout();SetFocus(controls[Draft]);
+        set(Draft,from(turn,"q"));draftChanged();set(Send,"发分支");layout();SetFocus(controls[Draft]);
         set(Status,"发送将创建新分支，原对话保留。点击「取消」可恢复草稿");
         if((turn.contains("info") && turn["info"].contains("files")) ||
            (turn.contains("versions") && turn["versions"].contains("q") && turn["versions"]["q"].contains("files")))
@@ -615,7 +731,7 @@ void action(int id,int code){
         break;
     }
     case CancelFork:
-        anchor.clear();set(Draft,beforeEdit);beforeEdit.clear();set(Send,"发送");layout();set(Status,"已恢复原草稿");break;
+        anchor.clear();set(Draft,beforeEdit);beforeEdit.clear();draftChanged();set(Send,"发送");layout();set(Status,"已恢复原草稿");break;
     case Add:editor(false);break;
     case Edit:editor(true);break;
     case Back:settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();set(Status,"");break;
@@ -730,6 +846,7 @@ void initialize(){
     create(TurnList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP|WS_VSCROLL);
     button(Earlier,L"查看更早消息");button(Latest,L"回到最新");
     button(Attach,L"＋ 附件");button(ToolsButton,L"联网与工具");button(Dictate,L"听写");button(ReadAloud,L"朗读");button(Versions,L"版本/附件");
+    button(Explain,L"");button(Polish,L"");button(Plan,L"");
     button(EditTurn,L"编辑");button(Regenerate,L"重新生成");button(CopyTurn,L"复制");button(CancelFork,L"取消");
     create(Log,MSFTEDIT_CLASS,L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,true);
     msg(Log,EM_SETLIMITTEXT,5000000);
@@ -771,6 +888,7 @@ LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM a,LPARAM b){
         return 0;
     }
     case WM_TIMER:{
+        if(a==4){saveWhenIdle();return 0;}
         if(a==2){if(!speech.speaking()) stopSpeech();return 0;}
         if(a==3){stopSpeech();set(Status,"听写已停止");return 0;}
         Text text;
@@ -781,7 +899,12 @@ LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM a,LPARAM b){
     case Finished:finish();return 0;
     case WM_CLOSE:
         stopSpeech();
-        if(busy){closing=true;stop=true;ShowWindow(h,SW_HIDE);}else DestroyWindow(h);
+        if(busy || draftDirty || draftWrite.valid()){
+            closing=true;
+            if(busy) stop=true;
+            else begin({{"op","flush"}});
+            ShowWindow(h,SW_HIDE);
+        }else DestroyWindow(h);
         return 0;
     case WM_DESTROY:PostQuitMessage(0);return 0;
     }
@@ -849,6 +972,30 @@ int launch(HINSTANCE instance,int show){
         action(PinChat,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && state.value("pinned",false) && value(PinChat)=="取消置顶";
+        auto thread=state.at("chat");
+        set(Draft,"原草稿 😃");
+        SendMessageW(win,WM_COMMAND,MAKEWPARAM(Draft,EN_CHANGE),(LPARAM)controls[Draft]);
+        saveWhenIdle();
+        action(EditTurn,BN_CLICKED);
+        set(Draft,"分支编辑");
+        action(NewChat,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && value(Draft).empty() && value(Polish)=="润色文字" && IsWindowEnabled(controls[Polish]);
+        action(Polish,BN_CLICKED);
+        auto starter=value(Draft);
+        action(Plan,BN_CLICKED);
+        saved=saved && !starter.empty() && value(Draft)==starter;
+        begin({{"op","view"},{"owner",state.at("owner")},{"chat",thread}});
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && value(Draft)=="分支编辑" && !anchor.empty();
+        action(CancelFork,BN_CLICKED);
+        saved=saved && value(Draft)=="原草稿 😃";
+        action(NewChat,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && value(Draft)==starter;
+        begin({{"op","view"},{"owner",state.at("owner")},{"chat",thread}});
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && anchor.empty() && value(Draft)=="原草稿 😃";
         auto output=fs::path(Wide(db)+L".md");
         begin({{"op","transcript"},{"owner",state.at("owner")},{"chat",state.at("chat")}},output);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);

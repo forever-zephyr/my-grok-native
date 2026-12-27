@@ -40,6 +40,11 @@ class ClientTest {
         ui.onNodeWithText("网页搜索").assertExists()
         ui.onNodeWithText("听写").assertIsEnabled()
         ui.onNodeWithText("发送").assertIsNotEnabled()
+        ui.onNodeWithText("润色文字").performScrollTo().assertIsDisplayed().performClick()
+        val starter = ui.runOnIdle { client.draft }
+        Assert.assertTrue(starter.contains("原意"))
+        ui.onNodeWithText("发送").assertIsEnabled()
+        ui.onNodeWithText("制定计划").assertDoesNotExist()
         val b = Bridge {}
         val id = "local".encodeToByteArray()
         val raw = "test-fixture".encodeToByteArray()
@@ -53,6 +58,7 @@ class ClientTest {
         Assert.assertTrue(JSONObject(rejected!!.decodeToString()).getString("error").contains("扩展名"))
         val export = b.invoke(path, """{"op":"export"}""".encodeToByteArray())!!.decodeToString()
         Assert.assertFalse(export.contains("test-fixture"))
+        Assert.assertFalse(export.contains(starter))
         val file = JSONObject(export).getJSONObject("backup")
         val profile = file.getJSONArray("accounts").getJSONObject(0)
         Assert.assertEquals("grok-4.7", profile.getJSONArray("favorites").getString(0))
@@ -90,6 +96,21 @@ class ClientTest {
                 pinned.getString("owner"),pinned.getString("chat"))
         }
         ui.waitUntil(15000) { ui.onAllNodesWithText("上一版").fetchSemanticsNodes().isNotEmpty() }
+        ui.runOnIdle {
+            Assert.assertEquals("", client.draft)
+            client.draft = "private-draft"
+            client.view(view.getString("owner"))
+        }
+        ui.waitUntil(15000) { client.busy.isEmpty() }
+        ui.runOnIdle {
+            Assert.assertEquals(starter, client.draft)
+            client.view(pinned.getString("owner"), pinned.getString("chat"))
+        }
+        ui.waitUntil(15000) { client.busy.isEmpty() }
+        ui.runOnIdle {
+            Assert.assertEquals("private-draft", client.draft)
+            client.draft = ""
+        }
         ui.onNodeWithText("下一版").assertIsNotEnabled()
         ui.onNodeWithText("上一版").performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("Older reply").fetchSemanticsNodes().isNotEmpty() }

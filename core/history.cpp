@@ -31,18 +31,19 @@ Text transcript(Db& d,const Text& owner,const Text& chat) {
 Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,const Text& before) {
     require(search.size()<=256,"搜索内容过长");
     Json accounts=Json::array(), chats=Json::array(), messages=Json::array();
-    Query rows(d,"SELECT id,name,model,proxy,secret IS NOT NULL FROM profiles ORDER BY rowid");
+    Query rows(d,"SELECT id,name,model,proxy,secret IS NOT NULL,EXISTS(SELECT 1 FROM drafts WHERE owner=profiles.id AND chat IS NULL) FROM profiles ORDER BY rowid");
     while(rows.next()) {
         if(owner.empty()) owner=rows.get(0);
         accounts.push_back({{"id",rows.get(0)},{"name",rows.get(1)},{"model",rows.get(2)},
-                            {"proxy",rows.get(3)},{"ready",rows.get(4)=="1"}});
+                            {"proxy",rows.get(3)},{"hasDraft",rows.get(5)=="1"},{"ready",rows.get(4)=="1"}});
     }
     if (!owner.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
-    Query list(d,"SELECT id,title,model,EXISTS(SELECT 1 FROM pinned_chats WHERE chat=chats.id) AS pinned FROM chats WHERE owner=? AND "
+    Query list(d,"SELECT id,title,model,EXISTS(SELECT 1 FROM pinned_chats WHERE chat=chats.id) AS pinned,"
+                 "EXISTS(SELECT 1 FROM drafts WHERE chat=chats.id) FROM chats WHERE owner=? AND "
                  "(?='' OR instr(lower(title),lower(?)) OR EXISTS (SELECT 1 FROM turns t WHERE t.chat=chats.id "
                  "AND (instr(lower(t.q),lower(?)) OR instr(lower(t.a),lower(?))))) ORDER BY pinned DESC,"
                  "(SELECT max(id) FROM turns WHERE chat=chats.id) DESC LIMIT 51 OFFSET ?",{owner,search,search,search,search,std::to_string(page*50)});
-    while(list.next()) chats.push_back({{"id",list.get(0)},{"title",list.get(1)},{"model",list.get(2)},{"pinned",list.get(3)=="1"}});
+    while(list.next()) chats.push_back({{"id",list.get(0)},{"title",list.get(1)},{"model",list.get(2)},{"pinned",list.get(3)=="1"},{"hasDraft",list.get(4)=="1"}});
     bool more=chats.size()>50;
     if(more) chats.erase(50);
     Text model,title;
@@ -71,6 +72,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
         std::reverse(messages.begin(),messages.end());
     }
     return {{"accounts",accounts},{"owner",owner},{"chat",chat},{"chats",chats},{"model",model},
+            {"draft",loadDraft(d,owner,chat)},{"starters",!owner.empty() && chat.empty()?starters():Json::array()},
             {"turns",messages},{"context",ChatContext::read(d,owner,chat).view()},{"more",more},{"page",page},{"search",search},
             {"title",title},{"pinned",pinned},{"favorites",favoriteModels(d,owner)},{"older",older},{"before",before}};
 }

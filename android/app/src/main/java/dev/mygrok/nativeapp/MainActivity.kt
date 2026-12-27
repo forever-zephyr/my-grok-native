@@ -28,7 +28,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.activity.viewModels
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,6 +42,10 @@ private fun JSONArray.rows() = List(length()) { getJSONObject(it) }
 internal fun command(op: String, owner: String = "", chat: String = "") =
     JSONObject().put("op", op).put("owner", owner).put("chat", chat)
 
+// Order lifecycle flushes before the next screen's initial read, even after recreation.
+private val storage = Dispatchers.IO.limitedParallelism(1)
+private val draftScope = CoroutineScope(SupervisorJob() + storage)
+
 class Client(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     private val path = app.noBackupFilesDir.resolve("chat.db").path.encodeToByteArray()
@@ -45,7 +53,67 @@ class Client(app: Application) : AndroidViewModel(app) {
         private set
     var busy by mutableStateOf("")
     var error by mutableStateOf("")
-    var draft by mutableStateOf("")
+    var input by mutableStateOf(TextFieldValue())
+        private set
+    var draft: String
+        get() = input.text
+        set(value) { changeInput(TextFieldValue(value, TextRange(value.length)), force = true) }
+    private var dirty = false
+    private var debounce: Job? = null
+    private var pendingSave: Deferred<Boolean>? = null
+
+    fun changeInput(value: TextFieldValue, force: Boolean = false) {
+        if (busy.isNotEmpty() || owner.isEmpty()) return
+        if (value.text.length > 65536 || '\u0000' in value.text) {
+            error = "输入过长或包含无效字符"
+            return
+        }
+        val changed = force || value.text != input.text
+        input = value
+        if (!changed) return
+        dirty = true
+        debounce?.cancel()
+        debounce = viewModelScope.launch {
+            delay(500)
+            debounce = null
+            flushDraft()
+        }
+    }
+
+    fun flushDraft(): Deferred<Boolean>? {
+        debounce?.cancel()
+        debounce = null
+        if (!dirty) return pendingSave
+        val task = command("draft", owner, chat).put("text", draft).put("fork", fork).put("previous", previousDraft)
+        dirty = false
+        val save = draftScope.async {
+            try {
+                val bytes = checkNotNull(bridge.invoke(path, task.toString().encodeToByteArray()))
+                JSONObject(bytes.decodeToString()).optBoolean("saved")
+            } catch (_: Exception) { false }
+        }
+        pendingSave = save
+        viewModelScope.launch {
+            val saved = save.await()
+            if (pendingSave === save) {
+                pendingSave = null
+                if (!saved) {
+                    dirty = true
+                    error = "草稿保存失败，输入已保留。请检查存储空间。"
+                }
+            }
+        }
+        return save
+    }
+
+    private fun restoreDraft(result: JSONObject) {
+        val saved = result.getJSONObject("draft")
+        val text = saved.optString("text")
+        fork = saved.optString("fork")
+        previousDraft = saved.optString("previous")
+        input = TextFieldValue(text, TextRange(text.length))
+        dirty = false
+    }
     var partial by mutableStateOf("")
     var panel by mutableStateOf("")
     var editing by mutableStateOf<JSONObject?>(null)
@@ -126,7 +194,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     }
 
     init { execute(command("view")) }
-    override fun onCleared() { reader.stop(); if (busy == "send" || busy == "models") bridge.cancel() }
+    override fun onCleared() { flushDraft(); reader.stop(); if (busy == "send" || busy == "models") bridge.cancel() }
     fun cancel() = bridge.cancel()
     fun edit(p: JSONObject?) {
         editing = p
@@ -142,13 +210,18 @@ class Client(app: Application) : AndroidViewModel(app) {
         val writing = op == "export" || op == "transcript" || op == "attachment"
         if (op == "version") reader.stop()
         val payload = if(op=="send") files.map { it.data }.toTypedArray() else emptyArray()
+        val saved = flushDraft()
         busy = op
         error = ""
         stream.setLength(0)
         generation++
         viewModelScope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
+                if (saved?.await() == false) {
+                    error = "草稿保存失败，输入已保留。请检查存储空间。"
+                    return@launch
+                }
+                val result = withContext(storage) {
                     val bytes = if (op == "import") {
                         val buffer = ByteArrayOutputStream()
                         val password = cmd.optString("password")
@@ -195,9 +268,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                             confirmUpload = false
                             files=emptyList()
                             tools=emptySet()
-                            fork = ""
-                            previousDraft = ""
-                            draft = ""
+                            restoreDraft(result)
                         }
                         state = result
                         panel = when {
@@ -222,6 +293,13 @@ class Client(app: Application) : AndroidViewModel(app) {
 }
 
 class MainActivity : ComponentActivity() {
+    private val client by viewModels<Client>()
+
+    override fun onStop() {
+        client.flushDraft()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -229,13 +307,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val dark = isSystemInDarkTheme()
             MaterialExpressiveTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
-                Home(viewModel())
+                Home(client)
             }
         }
     }
 }
 
 @Composable private fun Home(vm: Client) {
+    val focus = remember { FocusRequester() }
     val active = vm.current
     val idle = vm.busy.isEmpty()
     fun handleFile(uri: Uri?) {
@@ -306,7 +385,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (turns.isEmpty() && !sending) {
-                Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.Center) {
                     Text(if (active == null) "My Grok" else "新对话", style = MaterialTheme.typography.headlineLarge)
                     Spacer(Modifier.height(12.dp))
                     if (active?.optBoolean("ready") != true) {
@@ -314,7 +394,23 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(16.dp))
                         Button({vm.edit(active)}, enabled = idle) { Text(if (active == null) "添加账号" else "补填 API Key") }
                         if (active == null) TextButton({vm.exportScope="import"}, enabled = idle) { Text("导入备份") }
-                    } else Text("对话会绑定当前账号与模型。")
+                    } else if (vm.draft.isEmpty() && vm.files.isEmpty() && vm.chat.isEmpty()) {
+                        Text("选择一个开场，补充内容后再发送。", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(12.dp))
+                        vm.state.getJSONArray("starters").rows().forEach { starter ->
+                            Surface(onClick = {
+                                if (vm.draft.isEmpty() && vm.files.isEmpty() && vm.busy.isEmpty()) {
+                                    vm.draft = starter.getString("prompt")
+                                    focus.requestFocus()
+                                }
+                            }, enabled = idle, shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.surfaceContainer) {
+                                Text(starter.getString("title"), Modifier.fillMaxWidth().padding(16.dp),
+                                    style = MaterialTheme.typography.titleMedium)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    } else Text("只在本机保存文字草稿。切换对话后，附件需重新选择。")
                 }
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -334,7 +430,8 @@ class MainActivity : ComponentActivity() {
             }
             if(active?.optBoolean("ready")==true && !sending) ComposerTools(vm)
             Row(Modifier.padding(vertical = 6.dp),verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(vm.draft,{vm.draft=it},Modifier.weight(1f),enabled=idle,
+                OutlinedTextField(vm.input,{vm.changeInput(it)},Modifier.weight(1f).focusRequester(focus),
+                    enabled=idle && active!=null,
                     placeholder={Text(if(vm.state.optString("before").isNotEmpty()) "发送将继续最新对话" else "输入消息")},maxLines=6,shape=RoundedCornerShape(22.dp))
                 Spacer(Modifier.width(8.dp))
                 if (sending) FilledTonalButton(vm::cancel) { Text("停止") }
@@ -377,7 +474,10 @@ class MainActivity : ComponentActivity() {
                     "accounts" -> {
                         Text("账号与备份",style=MaterialTheme.typography.headlineSmall)
                         vm.accounts.forEach { p ->
-                            Entry(p.getString("name"), if(p.optBoolean("ready")) p.getString("model") else "待填写 API Key",
+                            val marked = if (p.getString("id") == vm.owner && vm.chat.isEmpty())
+                                vm.draft.isNotEmpty() else p.optBoolean("hasDraft")
+                            Entry(p.getString("name"), (if (marked) "新对话有草稿 · " else "") +
+                                (if(p.optBoolean("ready")) p.getString("model") else "待填写 API Key"),
                                 {vm.view(p.getString("id"))},"编辑",{vm.edit(p)},idle)
                         }
                         Button({vm.edit(null)},enabled=idle) { Text("添加账号") }
@@ -401,7 +501,9 @@ class MainActivity : ComponentActivity() {
                         val rows=vm.state.getJSONArray("chats").rows()
                         if(rows.isEmpty()) Text(if(vm.state.optString("search").isEmpty()) "此账号暂无对话" else "没有匹配的对话")
                         rows.forEach { c ->
-                            Entry(c.getString("title"),(if(c.optBoolean("pinned")) "已置顶 · " else "") + c.getString("model"),{vm.view(vm.owner,c.getString("id"))},
+                            val marked = if (c.getString("id") == vm.chat) vm.draft.isNotEmpty() || vm.fork.isNotEmpty()
+                                else c.optBoolean("hasDraft")
+                            Entry(c.getString("title"),(if (marked) "草稿 · " else "") + (if(c.optBoolean("pinned")) "已置顶 · " else "") + c.getString("model"),{vm.view(vm.owner,c.getString("id"))},
                                 "删除",{vm.editing=c;vm.panel="deleteChat"},idle)
                         }
                         val page=vm.state.optInt("page")
