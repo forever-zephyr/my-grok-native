@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 enum Control {
     Accounts=100, Add, Edit, History, Prev, Next, NewChat, DeleteChat, Import, Export,
     Header, Log, Draft, Send, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
-    ModelLabel, Model, Fetch, Save, Back, Remove, Hint, End
+    ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
 };
 constexpr UINT Finished=WM_APP+1;
 HWND win,controls[End]{};
@@ -108,8 +108,12 @@ void layout(){
             place(Name+2*i,x,51+76*i,width-(i==3?156:0),i==3?280:32);
         }
         place(Fetch,x+width-148,278,148,34);
-        place(Hint,x,326,width,70);
-        place(Save,x,407,128,38);place(Back,x+138,407,100,38);place(Remove,x+width-128,407,128,38);
+        place(AuthLabel,x,320,width,24);
+        place(Auth,x,346,width-156,32);place(ClearAuth,x+width-148,346,148,32);
+        place(Hint,x,391,width,68);
+        place(Save,x,465,128,38);place(Back,x+138,465,100,38);
+        place(Logout,x+width-266,465,128,38);place(Remove,x+width-128,465,128,38);
+        EnableWindow(controls[Logout],!editing.empty() && !busy);
         EnableWindow(controls[Remove],!editing.empty() && !busy);
         EnableWindow(controls[Fetch],!editing.empty() && (!busy || operation=="models"));
     } else {
@@ -163,7 +167,7 @@ void editor(bool existing){
     settings=true;
     Json p=existing?current():Json::object();
     editing=from(p,"id");
-    set(Name,from(p,"name"));set(Key,"");set(Proxy,from(p,"proxy"));
+    set(Name,from(p,"name"));set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);set(Proxy,from(p,"proxy"));
     msg(Model,CB_RESETCONTENT);set(Model,p.value("model","grok-4.7"));
     set(KeyLabel,p.value("ready",false)?"API Key（留空保留已保存的密钥）":"API Key");
     set(Status,"模型列表使用已保存的密钥及代理获取");
@@ -209,7 +213,7 @@ void begin(Json cmd,fs::path file={}){
                 input.read(bytes.data(),std::streamsize(bytes.size()));
                 if(!input.eof() || input.bad()) throw Error{"无法读取备份"};
                 bytes.resize(size_t(input.gcount()));
-                raw="{\"op\":\"import\",\"backup\":"+bytes+"}";
+                raw="IMPORT\n"+bytes;
             }
             completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop);
             if(operation=="export" && completed.contains("backup")) writeBackup(file,completed.at("backup").dump());
@@ -232,7 +236,7 @@ void finish(){
     }else if(operation=="export") set(Status,"备份已保存，不含 API Key");
     else{
         if(operation=="send" || completed.at("owner")!=state.at("owner") || completed.at("chat")!=state.at("chat")) set(Draft,"");
-        state=std::move(completed);settings=false;set(Key,"");render();
+        state=std::move(completed);settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();
         set(Status,operation=="import"?"已追加导入，请核对代理并补填 API Key":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   仅显示最近 50 轮");
         SetFocus(controls[Draft]);
     }
@@ -252,7 +256,7 @@ void action(int id,int code){
     switch(id){
     case Add:editor(false);break;
     case Edit:editor(true);break;
-    case Back:settings=false;set(Key,"");render();set(Status,"");break;
+    case Back:settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();set(Status,"");break;
     case Fetch:begin({{"op","models"},{"owner",editing}});break;
     case Save:
         if(value(Key).empty() && (editing.empty() || !current().value("ready",false))){set(Status,"请填写 API Key");return;}
@@ -307,7 +311,11 @@ void initialize(){
     for(int id:{Name,Key,Proxy}) create(id,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL|(id==Key?ES_PASSWORD:0),true);
     create(Model,L"COMBOBOX",L"",CBS_DROPDOWN|CBS_AUTOHSCROLL|WS_TABSTOP|WS_VSCROLL);
     button(Fetch,L"获取模型");button(Save,L"保存账号");button(Back,L"取消");button(Remove,L"删除账号");
-    create(Hint,L"STATIC",L"使用独立计费的 Grok API Key。密钥通过 Windows DPAPI 保护，导出时会排除。\r\n旧对话仍使用原来的模型。");
+    create(AuthLabel,L"STATIC",L"代理认证（可选）    用户名:密码，留空沿用同一代理的已保存认证");
+    create(Auth,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL|ES_PASSWORD,true);
+    create(ClearAuth,L"BUTTON",L"清除原认证",WS_TABSTOP|BS_AUTOCHECKBOX);
+    button(Logout,L"退出账号");
+    create(Hint,L"STATIC",L"使用独立计费的 Grok API Key。密钥通过 Windows DPAPI 保护，导出时会排除。\r\n认证信息在到达代理前可能以明文传输。请仅使用可信代理。");
     setFont();layout();
 }
 LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM a,LPARAM b){
@@ -317,13 +325,13 @@ LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM a,LPARAM b){
         try{initialize();}catch(...){return -1;}
         return 0;
     case WM_SIZE: if(controls[Hint]) layout();return 0;
-    case WM_GETMINMAXINFO: ((MINMAXINFO*)b)->ptMinTrackSize={px(730),px(590)};return 0;
+    case WM_GETMINMAXINFO: ((MINMAXINFO*)b)->ptMinTrackSize={px(730),px(630)};return 0;
     case WM_DPICHANGED:{
         dpi=HIWORD(a);setFont();auto r=(RECT*)b;
         SetWindowPos(h,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);
         return 0;
     }
-    case WM_COMMAND:action(LOWORD(a),HIWORD(a));return 0;
+    case WM_COMMAND:if(LOWORD(a)>=Accounts && LOWORD(a)<End) action(LOWORD(a),HIWORD(a));return 0;
     case WM_TIMER:{
         Text text;
         {std::lock_guard<std::mutex> lock(gate);text.swap(pending);}

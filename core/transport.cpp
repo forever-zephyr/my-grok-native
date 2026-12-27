@@ -79,6 +79,12 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
 #endif
     ok(curl_easy_setopt(h,CURLOPT_PROXY,request.proxy.c_str()));
     ok(curl_easy_setopt(h,CURLOPT_NOPROXY,""));
+    if(!request.proxy.empty() && !request.proxyAuth.empty()){
+        auto sep=request.proxyAuth.find(':');
+        ok(curl_easy_setopt(h,CURLOPT_PROXYUSERNAME,request.proxyAuth.substr(0,sep).c_str()));
+        ok(curl_easy_setopt(h,CURLOPT_PROXYPASSWORD,request.proxyAuth.substr(sep+1).c_str()));
+        ok(curl_easy_setopt(h,CURLOPT_PROXYAUTH,long(CURLAUTH_BASIC)));
+    }
     ok(curl_easy_setopt(h,CURLOPT_HEADEROPT,long(CURLHEADER_SEPARATE)));
     ok(curl_easy_setopt(h,CURLOPT_HTTPHEADER,headers.get()));
     ok(curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L));

@@ -89,7 +89,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                 val result = withContext(Dispatchers.IO) {
                     val bytes = if (op == "import") {
                         val buffer = ByteArrayOutputStream()
-                        buffer.write("{\"op\":\"import\",\"backup\":".encodeToByteArray())
+                        buffer.write("IMPORT\n".encodeToByteArray())
                         checkNotNull(resolver.openInputStream(checkNotNull(uri))).use { input ->
                             val block = ByteArray(16384)
                             var total = 0
@@ -101,7 +101,6 @@ class Client(app: Application) : AndroidViewModel(app) {
                                 buffer.write(block, 0, count)
                             }
                         }
-                        buffer.write('}'.code)
                         buffer.toByteArray()
                     } else cmd.toString().encodeToByteArray()
                     val raw = checkNotNull(bridge.invoke(path, bytes)).decodeToString()
@@ -244,13 +243,17 @@ class MainActivity : ComponentActivity() {
                     }
                     "edit" -> Editor(vm, idle)
                     else -> {
-                        Text(if(vm.panel=="deleteAccount") "删除账号及全部本地对话？" else "永久删除此对话？")
+                        Text(when(vm.panel) {
+                            "deleteAccount" -> "删除账号及全部本地对话？"
+                            "logout" -> "清除此账号的 API Key 和代理密码？本地对话将保留。"
+                            else -> "永久删除此对话？"
+                        })
                         Row {
                             TextButton({vm.panel=""},enabled=idle){Text("取消")}
                             Button({
                                 val id=vm.editing!!.getString("id")
-                                vm.execute(if(vm.panel=="deleteAccount") command(vm.panel,id) else command(vm.panel,vm.owner,id))
-                            },enabled=idle){Text("确认删除")}
+                                vm.execute(if(vm.panel!="deleteChat") command(vm.panel,id) else command(vm.panel,vm.owner,id))
+                            },enabled=idle){Text(if(vm.panel=="logout") "确认退出" else "确认删除")}
                         }
                     }
                 }
@@ -288,6 +291,8 @@ class MainActivity : ComponentActivity() {
     var model by remember { mutableStateOf(p?.getString("model")?:"grok-4.7") }
     var proxy by remember { mutableStateOf(p?.getString("proxy").orEmpty()) }
     var key by remember { mutableStateOf("") }
+    var auth by remember { mutableStateOf("") }
+    var clear by remember { mutableStateOf(false) }
     val full=Modifier.fillMaxWidth()
     Text(if(p==null)"添加账号" else "账号设置",style=MaterialTheme.typography.headlineSmall)
     OutlinedTextField(name,{name=it},full,label={Text("账号名称")},singleLine=true)
@@ -295,6 +300,15 @@ class MainActivity : ComponentActivity() {
         singleLine=true,visualTransformation=PasswordVisualTransformation())
     OutlinedTextField(proxy,{proxy=it},full,label={Text("代理（留空直连）")},singleLine=true,
         supportingText={Text("http://主机:端口 或 socks5h://主机:端口")})
+    if(proxy.isNotBlank()) {
+        OutlinedTextField(auth,{auth=it},full,label={Text("代理认证 · 用户名:密码（可选）")},
+            supportingText={Text("留空沿用同一代理的认证。密码到达代理前可能以明文传输，请仅使用可信代理。")},
+            singleLine=true,visualTransformation=PasswordVisualTransformation())
+        if(p!=null && auth.isBlank()) Row(verticalAlignment=Alignment.CenterVertically) {
+            Checkbox(clear,{clear=it})
+            Text("清除原代理认证")
+        }
+    }
     OutlinedTextField(model,{model=it},full,label={Text("新对话的模型 ID")},singleLine=true)
     if(p?.optBoolean("ready")==true) {
         if(vm.busy=="models") TextButton(vm::cancel){Text("停止加载")}
@@ -305,9 +319,12 @@ class MainActivity : ComponentActivity() {
     }
     Row {
         Button({vm.execute(command("save",p?.getString("id").orEmpty()).put("name",name).put("model",model)
-            .put("proxy",proxy).put("key",key))},enabled=idle && name.isNotBlank() && model.isNotBlank() &&
+            .put("proxy",proxy).put("key",key).put("auth",if(proxy.isBlank()) "" else auth).put("clearAuth",clear))},enabled=idle && name.isNotBlank() && model.isNotBlank() &&
             (key.isNotBlank() || p?.optBoolean("ready")==true)){Text("保存账号")}
         TextButton({vm.panel=""},enabled=idle){Text("取消")}
-        if(p!=null) TextButton({vm.panel="deleteAccount"},enabled=idle){Text("删除账号")}
+    }
+    if(p!=null) Row {
+        if(p.optBoolean("ready")) TextButton({vm.panel="logout"},enabled=idle){Text("退出账号")}
+        TextButton({vm.panel="deleteAccount"},enabled=idle){Text("删除账号")}
     }
 }

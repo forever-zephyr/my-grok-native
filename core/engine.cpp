@@ -168,6 +168,7 @@ Json backup(Db& d) {
         }
         accounts.push_back(std::move(p));
     }
+    require(accounts.size()<=256,"最多备份 256 个账号");
     Json result={{"format","my-grok-native"},{"version",1},{"accounts",std::move(accounts)}};
     require(result.dump().size()<=MaxFile,"备份超过 16 MiB");
     return result;
@@ -182,6 +183,7 @@ Text restore(Db& d,const Json& file) {
     Text first;
     auto& profiles=array(file,"accounts");
     require(!profiles.empty(),"备份里没有账号");
+    require(profiles.size()<=256,"单次最多导入 256 个账号");
     for(auto& p:profiles) {
         require(p.size()==4);
         Profile profile(p);
@@ -269,11 +271,21 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
          const std::atomic_bool& cancel,const Transport& send) {
     try {
         Db d(dbPath);
-        Json j=parse(command);
+        // A file is always a single JSON value. It cannot supply command fields.
+        Json j;
+        if(command.rfind("IMPORT\n",0)==0) {
+            require(command.size()<=MaxFile+7);
+            j={{"op","import"},{"backup",parse(command.substr(7))}};
+        } else j=parse(command);
         Text op=field(j,"op",16), owner=j.value("owner",""), chat=j.value("chat","");
         int page=j.value("page",0);
         require(page>=0 && page<=100000 && owner.size()<=32 && chat.size()<=32);
-        if(op=="export") return {{"backup",backup(d)}};
+        if(op=="export") {
+            d.exec("BEGIN");
+            auto file=backup(d);
+            d.exec("COMMIT");
+            return {{"backup",std::move(file)}};
+        }
         if(op=="view") return snapshot(d,owner,chat,page);
         if(op=="send" || op=="models") {
             Request req;
@@ -283,7 +295,12 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 require(p.next(),"请先添加账号");
                 model=p.get(0); req.proxy=p.get(1);
                 require(!p.get(2).empty(),"请先为此账号填写 API Key");
-                req.key=vault(false,owner,p.get(2));
+                auto saved=vault(false,owner,p.get(2));
+                if(saved.rfind("v1\n",0)==0) {
+                    auto data=parse(saved.substr(3));
+                    req.key=field(data,"key",4096);
+                    if(data.at("proxy")==req.proxy) req.proxyAuth=field(data,"auth",512,true);
+                } else req.key=saved;
                 checkKey(req.key);
             }
             if(cancel) throw Error{"已停止"};
@@ -326,16 +343,36 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             d.exec("BEGIN IMMEDIATE");
             if(op=="save") {
                 Profile p(j);
+                auto key=trim(field(j,"key",4096,true));
+                auto auth=j.value("auth","");
+                require(auth.size()<=512 && std::all_of(auth.begin(),auth.end(),[](unsigned char c){
+                    return c>=32 && c!=127;
+                }),"代理认证格式无效");
+                if(!auth.empty()) {
+                    auto sep=auth.find(':');
+                    require(!p.proxy.empty() && sep>0 && sep!=Text::npos && sep+1<auth.size(),
+                            "请填写代理地址及 用户名:密码");
+                }
                 if(owner.empty()) owner=addProfile(d,p);
                 else {
+                    auto secret=Query(d,"SELECT secret FROM profiles WHERE id=?",{owner}).one();
+                    if(!secret.empty() && (key.empty() || (auth.empty() && !j.value("clearAuth",false)))) {
+                        auto saved=vault(false,owner,secret);
+                        if(saved.rfind("v1\n",0)==0) {
+                            auto data=parse(saved.substr(3));
+                            if(key.empty()) key=field(data,"key",4096);
+                            if(auth.empty() && !j.value("clearAuth",false) && data.at("proxy")==p.proxy)
+                                auth=field(data,"auth",512,true);
+                        } else if(key.empty()) key=saved;
+                    }
                     Query(d,"UPDATE profiles SET name=?,model=?,proxy=? WHERE id=? RETURNING id",
                           {p.name,p.model,p.proxy,owner}).one();
                 }
-                auto key=trim(field(j,"key",4096,true));
                 if(!key.empty()) {
                     checkKey(key);
                     Query update(d,"UPDATE profiles SET secret=? WHERE id=?");
-                    update.blob(1,vault(true,owner,key));
+                    Json bundle={{"key",key},{"proxy",p.proxy},{"auth",auth}};
+                    update.blob(1,vault(true,owner,"v1\n"+bundle.dump()));
                     require(sqlite3_bind_text(update.stmt.get(),2,owner.data(),int(owner.size()),SQLITE_TRANSIENT)==SQLITE_OK);
                     update.next();
                 }
@@ -343,6 +380,9 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             } else if(op=="import") {
                 require(j.at("backup").dump().size()<=MaxFile);
                 owner=restore(d,j.at("backup")); chat.clear();
+            } else if(op=="logout") {
+                Query(d,"UPDATE profiles SET secret=NULL WHERE id=? RETURNING id",{owner}).one();
+                chat.clear();
             } else if(op=="deleteChat") {
                 Query(d,"DELETE FROM chats WHERE id=? AND owner=? RETURNING id",{chat,owner}).one();
                 chat.clear();

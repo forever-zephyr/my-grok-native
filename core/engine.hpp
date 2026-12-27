@@ -10,7 +10,7 @@ using Text = std::string;
 using Sink = std::function<void(const Text&)>;
 using Vault = std::function<Text(bool seal, const Text& account, const Text& bytes)>;
 struct Request {
-    Text key, proxy, body;
+    Text key, proxy, body, proxyAuth;
     bool models = false;
 };
 using Transport = std::function<void(const Request&, const Sink&, const std::atomic_bool&)>;

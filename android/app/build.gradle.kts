@@ -7,6 +7,10 @@ plugins {
 android {
     namespace = "dev.mygrok.nativeapp"
     compileSdk = 36
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
     ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "dev.mygrok.nativeapp"
