@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application") version "8.10.1"
     id("org.jetbrains.kotlin.android") version "2.1.21"
@@ -55,4 +57,35 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// Capture actual release runtime artifacts, including transitive AARs and JARs.
+// Local file dependencies or unresolved project substitutions must not disappear.
+tasks.register("runtimeInventory") {
+    val destination = layout.buildDirectory.file("reports/runtime.tsv")
+    doLast {
+        val runtime = configurations.getByName("releaseRuntimeClasspath")
+        val modules = runtime.resolvedConfiguration.resolvedArtifacts
+        val lines = modules.map { artifact ->
+            val id = artifact.moduleVersion.id
+            val checksum = MessageDigest.getInstance("SHA-256")
+            artifact.file.inputStream().buffered().use { stream ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val size = stream.read(buffer)
+                    if (size < 0) break
+                    checksum.update(buffer,0,size)
+                }
+            }
+            val hash = checksum.digest().joinToString("") { "%02x".format(it) }
+            listOf(id.group,id.name,id.version,artifact.file.name,hash).joinToString("\t")
+        }.sorted()
+        check(lines.isNotEmpty())
+        check(runtime.files == modules.map { it.file }.toSet()) { "Untracked release dependency" }
+        destination.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText(lines.joinToString("\n",postfix="\n"))
+        }
+        lines.forEach { println("RUNTIME $it") }
+    }
 }

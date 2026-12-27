@@ -33,12 +33,12 @@ public:
     }
     bool speak(const Wide& text){
         stop();
-        if(FAILED(CoCreateInstance(CLSID_SpVoice,nullptr,CLSCTX_ALL,IID_PPV_ARGS(voice.GetAddressOf())))) return false;
+        if(FAILED(CoCreateInstance(__uuidof(SpVoice),nullptr,CLSCTX_ALL,IID_PPV_ARGS(voice.GetAddressOf())))) return false;
         return SUCCEEDED(voice->Speak(text.c_str(),SPF_ASYNC|SPF_IS_NOT_XML,nullptr));
     }
     bool dictate(HWND target){
         stop();
-        if(FAILED(CoCreateInstance(CLSID_SpSharedRecognizer,nullptr,CLSCTX_ALL,IID_PPV_ARGS(recognizer.GetAddressOf()))) ||
+        if(FAILED(CoCreateInstance(__uuidof(SpSharedRecognizer),nullptr,CLSCTX_ALL,IID_PPV_ARGS(recognizer.GetAddressOf()))) ||
            FAILED(recognizer->CreateRecoContext(context.GetAddressOf())) ||
            FAILED(context->SetNotifyWindowMessage(target,Recognized,0,0)) ||
            FAILED(context->SetInterest(SPFEI(SPEI_RECOGNITION),SPFEI(SPEI_RECOGNITION))) ||

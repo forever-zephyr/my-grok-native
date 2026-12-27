@@ -28,7 +28,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
       - if: runner.os == 'Windows'
-        run: cmake -S . -B build -A x64
+        name: Configure x64 with verified LLVM-MinGW
+        shell: pwsh
+        run: ./tools/windows.ps1
       - run: cmake --build build --config Release --parallel 3
       - run: ctest --test-dir build -C Release --output-on-failure
       - if: runner.os == 'Windows'
@@ -36,7 +38,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path package
-          Copy-Item -Path build/Release/MyGrok.exe, LICENSE, README.md -Destination package
+          ./tools/windows-imports.ps1
+          Copy-Item -Path build/MyGrok.exe, LICENSE, README.md -Destination package
           Copy-Item -Recurse deps/notices package
           (Get-FileHash package/MyGrok.exe -Algorithm SHA256).Hash | Set-Content package/MyGrok.exe.sha256
           Get-Item package/MyGrok.exe | Select-Object Name, Length
@@ -70,7 +73,7 @@ jobs:
       - run: python tools/sources.py
       - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-36"
       - if: matrix.abi == 'arm64-v8a'
-        run: gradle -p android -Pabi=arm64-v8a -Ppreview assembleRelease --continue
+        run: gradle -p android -Pabi=arm64-v8a -Ppreview assembleRelease :app:runtimeInventory --continue
       - if: matrix.abi == 'x86_64'
         run: gradle -p android -Pabi=x86_64 assembleDebug assembleDebugAndroidTest --continue
       - if: matrix.abi == 'arm64-v8a'
