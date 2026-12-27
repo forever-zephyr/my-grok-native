@@ -38,7 +38,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
-private fun JSONArray.rows() = List(length()) { getJSONObject(it) }
+internal fun JSONArray.rows() = List(length()) { getJSONObject(it) }
 internal fun command(op: String, owner: String = "", chat: String = "") =
     JSONObject().put("op", op).put("owner", owner).put("chat", chat)
 
@@ -273,7 +273,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                         state = result
                         panel = when {
                             op == "favorite" -> "models"
-                            op == "view" && cmd.optBoolean("history") -> "history"
+                            op == "organize" || (op == "view" && cmd.optBoolean("history")) -> "history"
                             else -> ""
                         }
                         if(result.has("warning")) error=result.getString("warning")
@@ -389,6 +389,11 @@ class MainActivity : ComponentActivity() {
                     verticalArrangement = Arrangement.Center) {
                     Text(if (active == null) "My Grok" else "新对话", style = MaterialTheme.typography.headlineLarge)
                     Spacer(Modifier.height(12.dp))
+                    if (active != null && vm.state.optString("folder").length == 32) {
+                        Text("将保存到「${vm.state.folderName()}」", style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(8.dp))
+                    }
                     if (active?.optBoolean("ready") != true) {
                         Text("使用个人 Grok API Key，按 API 单独计费。可为每个账号设置不同代理。")
                         Spacer(Modifier.height(16.dp))
@@ -489,29 +494,7 @@ class MainActivity : ComponentActivity() {
                             TextButton({vm.exportScope="all"},enabled=idle && active!=null){Text("导出全部")}
                         }
                     }
-                    "history" -> {
-                        var search by remember(vm.owner) { mutableStateOf(vm.state.optString("search")) }
-                        Text("对话历史",style=MaterialTheme.typography.headlineSmall)
-                        Row(verticalAlignment=Alignment.CenterVertically) {
-                            OutlinedTextField(search,{search=it},Modifier.weight(1f),singleLine=true,label={Text("搜索标题或正文")})
-                            TextButton({vm.history(search)},enabled=idle){Text("搜索")}
-                            if(search.isNotEmpty() || vm.state.optString("search").isNotEmpty())
-                                TextButton({search="";vm.history("")},enabled=idle){Text("清除")}
-                        }
-                        val rows=vm.state.getJSONArray("chats").rows()
-                        if(rows.isEmpty()) Text(if(vm.state.optString("search").isEmpty()) "此账号暂无对话" else "没有匹配的对话")
-                        rows.forEach { c ->
-                            val marked = if (c.getString("id") == vm.chat) vm.draft.isNotEmpty() || vm.fork.isNotEmpty()
-                                else c.optBoolean("hasDraft")
-                            Entry(c.getString("title"),(if (marked) "草稿 · " else "") + (if(c.optBoolean("pinned")) "已置顶 · " else "") + c.getString("model"),{vm.view(vm.owner,c.getString("id"))},
-                                "删除",{vm.editing=c;vm.panel="deleteChat"},idle)
-                        }
-                        val page=vm.state.optInt("page")
-                        Row {
-                            if(page>0) TextButton({vm.history(vm.state.optString("search"),page-1)},enabled=idle){Text("上一页")}
-                            if(vm.state.optBoolean("more")) TextButton({vm.history(vm.state.optString("search"),page+1)},enabled=idle){Text("下一页")}
-                        }
-                    }
+                    "history" -> HistoryPanel(vm)
                     "edit" -> Editor(vm, idle)
                     else -> {
                         Text(when(vm.panel) {

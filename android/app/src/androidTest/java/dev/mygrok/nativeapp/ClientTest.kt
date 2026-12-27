@@ -116,6 +116,24 @@ class ClientTest {
         ui.waitUntil(15000) { ui.onAllNodesWithText("Older reply").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("下一版").performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("回复 · 2 / 2").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("历史").performClick()
+        ui.onNodeWithText("批量整理").performClick()
+        ui.onNodeWithText("全选本页").performClick()
+        ui.onNodeWithText("移动到…").assertIsEnabled().performClick()
+        ui.onNodeWithText("新建并移动").performClick()
+        ui.onNodeWithText("文件夹名称").performTextInput("Work")
+        ui.onNodeWithText("保存文件夹").assertIsEnabled().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.state.optString("folder").length == 32 }
+        ui.runOnIdle {
+            Assert.assertEquals("Work", client.state.folderName())
+            Assert.assertEquals(1, client.state.getJSONArray("folders").getJSONObject(0).getInt("count"))
+            Assert.assertEquals(pinned.getString("chat"), client.chat)
+        }
+        ui.onNodeWithText("删除文件夹").performClick()
+        ui.onNodeWithText("确认删除").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.state.optString("folder").isEmpty() }
+        ui.onNodeWithText("Notes").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.panel.isEmpty() }
         ui.onNodeWithText("对话设置").performClick()
         ui.onNodeWithText("只导出当前对话").performScrollTo().performClick()
         ui.onNodeWithText("包含已恢复的附件原件").performClick()

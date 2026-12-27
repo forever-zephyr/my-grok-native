@@ -21,7 +21,7 @@ using namespace native;
 using Wide = std::wstring;
 namespace fs = std::filesystem;
 enum Control {
-    Accounts=100, Add, Edit, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
+    Accounts=100, Add, Edit, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
     SwitchModel, Favorite, Earlier, Latest, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
@@ -205,7 +205,8 @@ void layout(){
         place(Add,14,55,120,34);place(Edit,142,55,120,34);
         place(NewChat,14,101,120,36);place(ChatSettings,142,101,120,36);
         place(SearchText,14,147,182,30);place(SearchButton,202,146,60,32);
-        place(History,14,185,side,h-359);
+        place(FolderList,14,185,164,310);place(Organize,184,184,78,32);
+        place(History,14,223,side,h-397);
         place(Prev,14,h-166,120,32);place(Next,142,h-166,120,32);
         place(PinChat,14,h-128,120,32);place(DeleteChat,142,h-128,120,32);
         place(Import,14,h-82,120,34);place(Export,142,h-82,120,34);
@@ -249,7 +250,7 @@ void layout(){
             EnableWindow(controls[id],!busy && !from(state,"chat").empty());
         EnableWindow(controls[CancelFork],!busy && !anchor.empty());
         EnableWindow(controls[ModelList],any && (!busy || operation=="models"));
-        for(int id:{Edit,NewChat,ChatSettings,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite,Attach,ToolsButton,Dictate}) EnableWindow(controls[id],!busy && any);
+        for(int id:{Edit,FolderList,Organize,NewChat,ChatSettings,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite,Attach,ToolsButton,Dictate}) EnableWindow(controls[id],!busy && any);
         EnableWindow(controls[Send],any && (!busy || operation=="send"));
         EnableWindow(controls[DeleteChat],!busy && !from(state,"chat").empty());
         EnableWindow(controls[Prev],!busy && state.at("page").get<int>()>0);
@@ -294,6 +295,15 @@ void render(){
         auto idx=msg(Accounts,CB_ADDSTRING,0,(LPARAM)name.c_str());
         if(p.at("id")==state.at("owner")) msg(Accounts,CB_SETCURSEL,idx);
     }
+    msg(FolderList,CB_RESETCONTENT);
+    msg(FolderList,CB_ADDSTRING,0,(LPARAM)L"全部");
+    msg(FolderList,CB_ADDSTRING,0,(LPARAM)L"未分类");
+    msg(FolderList,CB_SETCURSEL,from(state,"folder")=="-"?1:0);
+    if(state.contains("folders")) for(auto& folder:state.at("folders")){
+        auto label=wide(from(folder,"name")+" ("+folder.at("count").dump()+")");
+        auto idx=msg(FolderList,CB_ADDSTRING,0,(LPARAM)label.c_str());
+        if(folder.at("id")==state.at("folder")) msg(FolderList,CB_SETCURSEL,idx);
+    }
     for(auto& c:state.at("chats")){
         auto title=wide(Text(c.value("hasDraft",false)?"[草稿] ":"")+
                         (c.value("pinned",false)?"[置顶] ":"")+from(c,"title"));
@@ -308,7 +318,9 @@ void render(){
     set(ChatSettings,state.contains("context") && state.at("context").value("review",false)?"提示词待确认":
                      (from(state,"chat").empty()?"默认设置":"上下文设置"));
     set(PinChat,state.value("pinned",false)?"取消置顶":"置顶对话");
-    set(ChatTitle,from(state,"chat").empty()?"新对话":from(state,"title"));
+    Text destination="新对话";
+    if(from(state,"folder").size()==32) destination+=" · "+value(FolderList);
+    set(ChatTitle,from(state,"chat").empty()?destination:from(state,"title"));
     set(SearchText,from(state,"search"));
     populateModels(model);
     msg(TurnList,CB_RESETCONTENT);
@@ -590,6 +602,104 @@ INT_PTR CALLBACK contextDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     EndDialog(dialog,IDOK);
     return TRUE;
 }
+INT_PTR CALLBACK folderNameDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
+    if(message==WM_INITDIALOG){
+        SetWindowLongPtrW(dialog,DWLP_USER,lp);
+        auto& name=*reinterpret_cast<Text*>(lp);
+        SendDlgItemMessageW(dialog,722,EM_SETLIMITTEXT,96,0);
+        if(!name.empty()){
+            SetWindowTextW(dialog,L"重命名文件夹");
+            SetDlgItemTextW(dialog,722,wide(name).c_str());
+        }
+        if(smoke){
+            SetDlgItemTextW(dialog,722,L"工作笔记");
+            PostMessageW(dialog,WM_COMMAND,IDOK,0);
+        }
+        return TRUE;
+    }
+    if(message!=WM_COMMAND) return FALSE;
+    if(LOWORD(wp)==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
+    if(LOWORD(wp)!=IDOK) return FALSE;
+    wchar_t buf[97]{};
+    GetDlgItemTextW(dialog,722,buf,97);
+    auto text=utf8(buf);
+    if(text.find_first_not_of(" \t\r\n")==Text::npos || text.size()>96){
+        MessageBoxW(dialog,L"请填写有效的文件夹名称，最多 96 个 UTF-8 字节。",L"My Grok",MB_ICONWARNING);
+        return TRUE;
+    }
+    *reinterpret_cast<Text*>(GetWindowLongPtrW(dialog,DWLP_USER))=text;
+    EndDialog(dialog,IDOK);
+    return TRUE;
+}
+void updateSelection(HWND dialog){
+    int count=int(SendDlgItemMessageW(dialog,706,LB_GETSELCOUNT,0,0));
+    EnableWindow(GetDlgItem(dialog,IDOK),count>0);
+    SetDlgItemTextW(dialog,704,(L"本页已选 "+std::to_wstring(count)+L" 条 · 单击可多选").c_str());
+    SetDlgItemTextW(dialog,705,count>0 && count==int(state.at("chats").size())?L"清空选择":L"全选本页");
+    SetDlgItemTextW(dialog,710,count>0?L"新建并移入":L"新建文件夹");
+}
+INT_PTR CALLBACK organizeDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
+    if(message==WM_INITDIALOG){
+        SetWindowLongPtrW(dialog,DWLP_USER,lp);
+        SetDlgItemTextW(dialog,701,wide("当前范围 · "+value(FolderList)).c_str());
+        bool editable=from(state,"folder").size()==32;
+        for(int id:{702,703}) EnableWindow(GetDlgItem(dialog,id),editable);
+        EnableWindow(GetDlgItem(dialog,705),!state.at("chats").empty());
+        for(const auto& row:state.at("chats"))
+            SendDlgItemMessageW(dialog,706,LB_ADDSTRING,0,(LPARAM)wide(from(row,"title")).c_str());
+        SendDlgItemMessageW(dialog,708,CB_ADDSTRING,0,(LPARAM)L"未分类");
+        for(const auto& item:state.at("folders"))
+            SendDlgItemMessageW(dialog,708,CB_ADDSTRING,0,(LPARAM)wide(from(item,"name")).c_str());
+        SendDlgItemMessageW(dialog,708,CB_SETCURSEL,0,0);
+        updateSelection(dialog);
+        if(smoke){
+            SendMessageW(dialog,WM_COMMAND,705,0);
+            PostMessageW(dialog,WM_COMMAND,710,0);
+        }
+        return TRUE;
+    }
+    if(message!=WM_COMMAND) return FALSE;
+    auto id=LOWORD(wp);
+    if(id==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
+    if(id==705 || (id==706 && HIWORD(wp)==LBN_SELCHANGE)){
+        if(id==705){
+            auto count=SendDlgItemMessageW(dialog,706,LB_GETSELCOUNT,0,0);
+            SendDlgItemMessageW(dialog,706,LB_SETSEL,count!=int(state.at("chats").size()),-1);
+        }
+        updateSelection(dialog);
+        return TRUE;
+    }
+    if(id!=IDOK && id!=702 && id!=703 && id!=710) return FALSE;
+    auto& cmd=*reinterpret_cast<Json*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    if(id==703){
+        if(MessageBoxW(dialog,L"删除此文件夹？对话和草稿都会保留，对话将移回未分类。",
+                       L"My Grok",MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2)!=IDYES) return TRUE;
+        cmd["action"]="delete";
+    }else if(id==702 || id==710){
+        Text name;
+        if(id==702) for(auto& item:state.at("folders")) if(item.at("id")==state.at("folder")) name=from(item,"name");
+        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(720),dialog,folderNameDialog,(LPARAM)&name)!=IDOK)
+            return TRUE;
+        cmd["name"]=name;
+        cmd["action"]=id==702?"rename":"create";
+        if(id==710) cmd["folder"]="";
+    }else{
+        auto idx=SendDlgItemMessageW(dialog,708,CB_GETCURSEL,0,0);
+        if(idx<0 || size_t(idx)>state.at("folders").size()) return TRUE;
+        cmd["action"]="move";
+        cmd["folder"]=idx==0?"-":from(state.at("folders")[size_t(idx-1)],"id");
+    }
+    if(id==IDOK || id==710){
+        Json ids=Json::array();
+        const auto& chats=state.at("chats");
+        for(size_t i=0;i<chats.size();++i)
+            if(SendDlgItemMessageW(dialog,706,LB_GETSEL,i,0)>0) ids.push_back(chats[i].at("id"));
+        if(ids.empty() && id==IDOK) return TRUE;
+        if(!ids.empty()) cmd["ids"]=std::move(ids);
+    }
+    EndDialog(dialog,IDOK);
+    return TRUE;
+}
 void action(int id,int code){
     if(busy){
         if((id==Send && operation=="send") || ((id==Fetch || id==ModelList) && operation=="models")){stop=true;set(Status,"正在停止…");}
@@ -789,6 +899,21 @@ void action(int id,int code){
             int index=int(msg(Accounts,CB_GETCURSEL));
             if(index>=0) begin({{"op","view"},{"owner",state.at("accounts").at(index).at("id")}});
         } break;
+    case FolderList:case Organize:{
+        if(owner.empty() || !state.contains("folders")) break;
+        Json cmd={{"op","organize"},{"owner",owner},{"chat",chat},{"folder",from(state,"folder")},
+                  {"search",from(state,"search")},{"before",from(state,"before")}};
+        if(id==FolderList){
+            if(code!=CBN_SELCHANGE) break;
+            auto idx=msg(FolderList,CB_GETCURSEL);
+            if(idx<0 || size_t(idx)>state.at("folders").size()+1) break;
+            cmd["action"]="select";
+            cmd["folder"]=idx==0?"":idx==1?"-":from(state.at("folders")[size_t(idx-2)],"id");
+        }else if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(700),win,organizeDialog,(LPARAM)&cmd)!=IDOK)
+            break;
+        begin(cmd);
+        break;
+    }
     case History:
         if(code==LBN_SELCHANGE){
             int index=int(msg(History,LB_GETCURSEL));
@@ -807,7 +932,7 @@ void action(int id,int code){
     case PinChat:
         begin({{"op","pin"},{"owner",owner},{"chat",chat},{"enabled",!state.value("pinned",false)}});break;
     case DeleteChat:
-        if(confirm(L"永久删除当前对话？")) begin({{"op","deleteChat"},{"owner",owner},{"chat",chat}});
+        if(confirm(wide("永久删除当前对话「"+from(state,"title")+"」？").c_str())) begin({{"op","deleteChat"},{"owner",owner},{"chat",chat}});
         break;
     case Send:
         stopSpeech();
@@ -832,6 +957,8 @@ void initialize(){
     dpi=int(GetDpiForWindow(win));
     create(Accounts,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
     button(Add,L"添加账号");button(Edit,L"编辑账号");
+    create(FolderList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
+    button(Organize,L"整理…");
     create(History,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,true);
     button(Prev,L"上一页");button(Next,L"下一页");button(NewChat,L"新对话");button(ChatSettings,L"默认设置");
     button(PinChat,L"置顶对话");button(DeleteChat,L"删除当前对话");button(Import,L"导入备份");button(Export,L"导出…");
@@ -972,6 +1099,17 @@ int launch(HINSTANCE instance,int show){
         action(PinChat,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && state.value("pinned",false) && value(PinChat)=="取消置顶";
+        action(Organize,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && state.at("folders").size()==1 && state.at("folders")[0].at("count")==1 &&
+              state.at("folder")==state.at("chats")[0].at("folder") && msg(FolderList,CB_GETCURSEL)==2;
+        msg(FolderList,CB_SETCURSEL,1);
+        action(FolderList,CBN_SELCHANGE);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && state.at("chats").empty() && state.at("turns").size()==1;
+        msg(FolderList,CB_SETCURSEL,0);
+        action(FolderList,CBN_SELCHANGE);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         auto thread=state.at("chat");
         set(Draft,"原草稿 😃");
         SendMessageW(win,WM_COMMAND,MAKEWPARAM(Draft,EN_CHANGE),(LPARAM)controls[Draft]);
