@@ -202,6 +202,12 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         Text op=field(j,"op",16), owner=j.value("owner",""), chat=j.value("chat","");
         int page=j.value("page",0);
         require(page>=0 && page<=100000 && owner.size()<=32 && chat.size()<=32);
+        if(op=="find" || op=="quote"){
+            d.exec(op=="find"?"BEGIN":"BEGIN IMMEDIATE");
+            auto result=op=="find"?findTurn(d,owner,chat,page,j):quoteTurn(d,owner,chat,j);
+            d.exec("COMMIT");
+            return result;
+        }
         if(op=="draft"){
             d.exec("BEGIN IMMEDIATE");
             storeDraft(d,owner,chat,j);
@@ -405,6 +411,8 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             } else if(op=="logout") {
                 Query(d,"UPDATE profiles SET secret=NULL WHERE id=? RETURNING id",{owner}).one();
                 chat.clear();
+            } else if(op=="deleteTurn") {
+                removeTurn(d,owner,chat,j);
             } else if(op=="deleteChat") {
                 Query(d,"DELETE FROM chats WHERE id=? AND owner=? RETURNING id",{chat,owner}).one();
                 chat.clear();
@@ -413,8 +421,10 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 owner.clear(); chat.clear();
             } else throw Error{"未知操作"};
         }
-        auto result=(op=="version" || op=="context" || op=="organize")?snapshot(d,owner,chat,page,j.value("search",""),j.value("before","")):
+        auto result=(op=="version" || op=="context" || op=="organize" || op=="deleteTurn")?snapshot(d,owner,chat,page,j.value("search",""),j.value("before","")):
                                   snapshot(d,owner,chat,0);
+        if(op=="deleteTurn" && result.at("turns").empty() && !j.value("before","").empty())
+            result=snapshot(d,owner,chat,page,j.value("search",""));
         if(op=="import") result["summary"]=stats.summary();
         if(cleanupFailed) result["warning"]="对话已保存，临时文档删除失败，请在官方文件管理中核对";
         d.exec("COMMIT");

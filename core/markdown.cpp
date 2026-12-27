@@ -32,7 +32,8 @@ Text entity(const Text& name) {
 }
 
 struct Renderer {
-    Json runs=Json::array();
+    Json runs=Json::array(),blocks=Json::array();
+    bool collect=false,inBlock=false;
     size_t total=0;
     bool newline=true,heading=false,headCell=false;
     int quote=0,em=0,strong=0,strike=0,link=0;
@@ -71,6 +72,10 @@ struct Renderer {
         if(!entering){
             switch(type){
             case MD_BLOCK_OL: case MD_BLOCK_UL:lists.pop_back();break;
+            case MD_BLOCK_CODE:
+                if(inBlock && blocks.back().at("text")=="") blocks.erase(blocks.size()-1);
+                inBlock=false;
+                break;
             case MD_BLOCK_QUOTE:--quote;break;
             case MD_BLOCK_H:heading=false;break;
             case MD_BLOCK_TH:headCell=false;break;
@@ -100,7 +105,13 @@ struct Renderer {
         case MD_BLOCK_TH:headCell=true;break;
         case MD_BLOCK_CODE:{
             auto& lang=static_cast<MD_BLOCK_CODE_DETAIL*>(detail)->lang;
-            if(lang.size && lang.size<=64) put("label",Text(lang.text,lang.size)+"\n");
+            Text label;
+            if(lang.size && lang.size<=64){
+                label.assign(lang.text,lang.size);
+                put("label",label+"\n");
+            }
+            inBlock=collect && blocks.size()<64;
+            if(inBlock) blocks.push_back({{"lang",label},{"text",""}});
             break;
         }
         default:break;
@@ -126,7 +137,11 @@ struct Renderer {
         }
     }
     void text(MD_TEXTTYPE type,Text value){
-        if(type==MD_TEXT_CODE){highlight(value);return;}
+        if(type==MD_TEXT_CODE){
+            if(inBlock) blocks.back()["text"].get_ref<Text&>()+=value;
+            highlight(value);
+            return;
+        }
         if(type==MD_TEXT_BR || type==MD_TEXT_SOFTBR){put("plain","\n");return;}
         if(type==MD_TEXT_ENTITY) value=entity(value);
         if(type==MD_TEXT_NULLCHAR) value="�";
@@ -139,9 +154,11 @@ struct Renderer {
 
 // Markdown is untrusted display data. Never interpret HTML, fetch media, or
 // dispatch links. A failed or over-budget render falls back to the raw reply.
-Json richText(const Text& raw){
+Json richText(const Text& raw,Json* blocks){
+    if(blocks) *blocks=Json::array();
     if(raw.empty() || raw.size()>128*1024) return Json::array();
     Renderer view;
+    view.collect=blocks!=nullptr;
     MD_PARSER parser{};
     parser.flags=MD_FLAG_NOHTML|MD_FLAG_TABLES|MD_FLAG_STRIKETHROUGH|MD_FLAG_TASKLISTS|MD_FLAG_PERMISSIVEURLAUTOLINKS;
     parser.enter_block=[](MD_BLOCKTYPE t,void* d,void* p) noexcept {
@@ -160,6 +177,7 @@ Json richText(const Text& raw){
         try{static_cast<Renderer*>(p)->text(t,Text(s,n));return 0;}catch(...){return 1;}
     };
     if(md_parse(raw.data(),static_cast<MD_SIZE>(raw.size()),&parser,&view)!=0) return Json::array();
+    if(blocks) *blocks=std::move(view.blocks);
     auto& runs=view.runs;
     if(runs.size()==1 && runs[0][0]=="plain" && (runs[0][1]==raw || runs[0][1]==raw+"\n")) return Json::array();
     return std::move(runs);

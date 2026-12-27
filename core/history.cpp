@@ -69,7 +69,9 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
             messages.push_back({{"q",q},{"a",a},{"id",history.get(2)}});
             if(!history.get(3).empty()) messages.back()["info"]=parse(history.get(3));
             if(history.get(4)=="1") describeVersions(d,history.get(2),messages.back());
-            auto spans=richText(a);
+            Json blocks;
+            auto spans=richText(a,&blocks);
+            if(!blocks.empty()) messages.back()["blocks"]=std::move(blocks);
             if(!spans.empty()) messages.back()["spans"]=std::move(spans);
         }
         std::reverse(messages.begin(),messages.end());
