@@ -59,7 +59,8 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
             require(before.size()<=20 && before.find_first_not_of("0123456789")==Text::npos);
             Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,before}).one();
         }
-        Query history(d,"SELECT q,a,id,(SELECT info FROM turn_info WHERE turn=turns.id),EXISTS(SELECT 1 FROM variants WHERE turn=turns.id) FROM turns WHERE chat=? AND (?='' OR id<?) ORDER BY id DESC LIMIT 51",
+        Query history(d,"SELECT q,a,id,(SELECT info FROM turn_info WHERE turn=turns.id),EXISTS(SELECT 1 FROM variants WHERE turn=turns.id),"
+                      "(SELECT group_concat(side,'' ORDER BY side) FROM message_marks WHERE turn=turns.id) FROM turns WHERE chat=? AND (?='' OR id<?) ORDER BY id DESC LIMIT 51",
                       {chat,before,before});
         size_t size=0;
         while(history.next()) {
@@ -69,6 +70,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
             messages.push_back({{"q",q},{"a",a},{"id",history.get(2)}});
             if(!history.get(3).empty()) messages.back()["info"]=parse(history.get(3));
             if(history.get(4)=="1") describeVersions(d,history.get(2),messages.back());
+            if(!history.get(5).empty()) messages.back()["marks"]=history.get(5);
             Json blocks;
             auto spans=richText(a,&blocks);
             if(!blocks.empty()) messages.back()["blocks"]=std::move(blocks);
@@ -77,6 +79,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
         std::reverse(messages.begin(),messages.end());
     }
     return {{"accounts",std::move(accounts)},{"owner",owner},{"chat",chat},{"chats",std::move(chats)},{"model",model},
+            {"follow",!Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{owner}).next()},
             {"folders",folderList(d,owner)},{"folder",folder},
             {"draft",loadDraft(d,owner,chat)},{"starters",!owner.empty() && chat.empty()?starters():Json::array()},
             {"turns",std::move(messages)},{"context",ChatContext::read(d,owner,chat).view()},{"more",more},{"page",page},{"search",search},

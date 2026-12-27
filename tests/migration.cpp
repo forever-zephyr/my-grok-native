@@ -35,6 +35,10 @@ Text fixture(bool hasPin=true){
     alternate["parts"].push_back({{"type","image"},{"url","file:///data/user/0/com.example/files/upload/b.png"}});
     insert(0,Json::array({question,alternate}),0);
     insert(1,Json::array({message("assistant","其他回复"),message("assistant","选中的回复")}),1);
+    if(hasPin) db.exec("ALTER TABLE message_node ADD COLUMN id TEXT;"
+                       "UPDATE message_node SET id='part'||node_index;"
+                       "CREATE TABLE favorites(type TEXT,ref_key TEXT UNIQUE);"
+                       "INSERT INTO favorites VALUES('node','node:a:part1'),('node','node:other:part0');");
     sqlite3_int64 n=0;
     auto data=sqlite3_serialize(db.db.get(),"main",&n,0);
     mz_zip_archive zip{};
@@ -105,6 +109,7 @@ int main(){
     };
     auto req=select(media);
     auto turnsView=db(req.dump()).at("turns");
+    CHECK(turnsView[0].at("marks")=="a");
     const auto& v=turnsView[0]["versions"];
     CHECK(v["q"]["count"]==2 && v["a"]["selected"]==1 && v["q"]["files"][0]["available"]==true);
     for(int n=1;n<4;++n) CHECK(v["q"]["files"][n]["available"]==false);
@@ -143,6 +148,7 @@ int main(){
     auto locked=db(req.dump()).at("backup").dump();
     auto roundtrip=db("MEDIA!\nsecure-test-pass\n"+locked);
     auto restored=db(select(roundtrip).dump()).at("turns")[0];
+    CHECK(restored.at("marks")=="a");
     CHECK(restored["a"]=="其他回复" && restored["versions"]["q"]["files"][0]["available"]==true);
     auto noFiles=db("LOCKED\nsecure-test-pass\n"+locked);
     CHECK(db(select(noFiles).dump()).at("turns")[0]["versions"]["q"]["files"][0]["available"]==false);
@@ -153,7 +159,7 @@ int main(){
     CHECK(empty.at("turns").empty() && empty.at("chat")==deletion.at("chat") && empty.at("pinned")==true);
     {
         Db inspect(path);
-        for(Text table:{"variants","recovered","turn_info"}){
+        for(Text table:{"variants","recovered","turn_info","message_marks"}){
             auto sql="SELECT 1 FROM "+table+" WHERE turn=?";
             CHECK(!Query(inspect,sql.c_str(),{restored.at("id").get<Text>()}).next());
         }

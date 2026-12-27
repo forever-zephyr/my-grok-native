@@ -22,6 +22,61 @@ Json excerpt(const Text& text,size_t match,size_t length){
 }
 }
 
+Json markMessage(Db& d,const Text& owner,const Text& chat,const Json& j){
+    auto id=checkTurn(d,owner,chat,j);
+    auto side=field(j,"side",1);
+    require(side=="q" || side=="a");
+    bool enabled=j.at("enabled").get<bool>();
+    Query(d,enabled?"INSERT OR IGNORE INTO message_marks(turn,side) VALUES(?,?)":
+                    "DELETE FROM message_marks WHERE turn=? AND side=?",{id,side}).next();
+    auto marks=Query(d,"SELECT group_concat(side,'' ORDER BY side) FROM message_marks WHERE turn=?",{id}).one();
+    return {{"turn",id},{"marks",marks},{"enabled",enabled}};
+}
+
+// Only read short summaries. Full message bodies and Markdown stay on the chat page.
+Json messageIndex(Db& d,const Text& owner,const Text& chat,int page,const Json& j){
+    bool saved=j.at("saved").get<bool>();
+    if(saved) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
+    else Query(d,"SELECT id FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
+    const auto offset=std::to_string(page*30);
+    Query rows=saved?Query(d,
+        "SELECT t.id,c.id,c.title,m.side,substr(CASE m.side WHEN 'q' THEN t.q ELSE t.a END,1,100) "
+        "FROM message_marks m JOIN turns t ON t.id=m.turn JOIN chats c ON t.chat=c.id "
+        "WHERE c.owner=? ORDER BY m.id DESC LIMIT 31 OFFSET ?",{owner,offset}):Query(d,
+        "SELECT t.id,c.id,c.title,'q',substr(t.q,1,100) FROM turns t JOIN chats c ON t.chat=c.id "
+        "WHERE c.owner=? AND c.id=? ORDER BY t.id DESC LIMIT 31 OFFSET ?",
+        {owner,chat,offset});
+    Json items=Json::array();
+    bool more=false;
+    while(rows.next()){
+        if(items.size()==30){more=true;break;}
+        auto preview=rows.get(4);
+        for(auto& c:preview) if(c=='\r' || c=='\n' || c=='\t') c=' ';
+        items.push_back({{"turn",rows.get(0)},{"chat",rows.get(1)},{"title",rows.get(2)},
+                         {"side",rows.get(3)},{"preview",preview}});
+    }
+    return {{"items",std::move(items)},{"page",page},{"more",more},{"saved",saved}};
+}
+
+namespace {
+Json pageEndingAt(Db& d,const Text& owner,const Text& chat,int page,const Json& j,const Text& id){
+    Query next(d,"SELECT id FROM turns WHERE chat=? AND id>? ORDER BY id LIMIT 1",{chat,id});
+    auto before=next.next()?next.get(0):"";
+    auto result=snapshot(d,owner,chat,page,j.value("search",""),before);
+    require(!result.at("turns").empty() && result.at("turns").back().at("id")==id);
+    return result;
+}
+}
+
+Json jumpTurn(Db& d,const Text& owner,const Text& chat,int page,const Json& j){
+    auto id=checkTurn(d,owner,chat,j);
+    auto side=field(j,"side",1);
+    require(side=="a" || side=="q");
+    auto result=pageEndingAt(d,owner,chat,page,j,id);
+    result["target"]={{"id",id},{"side",side}};
+    return result;
+}
+
 // Search the active versions one turn at a time. A keyset cursor avoids rescanning
 // skipped pages and lets the UI show the target even when it exceeds the page budget.
 Json findTurn(Db& d,const Text& owner,const Text& chat,int page,const Json& j){
@@ -45,12 +100,8 @@ Json findTurn(Db& d,const Text& owner,const Text& chat,int page,const Json& j){
     bool question=hits.get(1)!="0";
     size_t pos=std::stoul(hits.get(question?1:2))-1;
     bool more=hits.next();
-    Query next(d,"SELECT id FROM turns WHERE chat=? AND id>? ORDER BY id LIMIT 1",{chat,id});
-    auto before=next.next()?next.get(0):"";
-    auto result=snapshot(d,owner,chat,page,j.value("search",""),before);
-    require(!result.at("turns").empty());
+    auto result=pageEndingAt(d,owner,chat,page,j,id);
     const auto& last=result.at("turns").back();
-    require(last.at("id")==id);
     auto side=question?"q":"a";
     const auto& text=last.at(side).get_ref<const Text&>();
     require(pos<=text.size() && term.size()<=text.size()-pos);

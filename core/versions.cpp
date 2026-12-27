@@ -28,6 +28,7 @@ Text decodeFile(const Text& encoded,size_t remaining){
 }
 Text ImportStats::summary() const {
     Text s="已追加导入，请核对代理并补填 API Key。";
+    if(marks) s+=" 消息收藏 "+std::to_string(marks)+" 条。";
     if(versions) s+=" 其他版本 "+std::to_string(versions)+" 条。";
     if(restored) s+=" 已恢复 "+std::to_string(restored)+" 个附件。";
     if(omitted) s+=" 仅保留名称 "+std::to_string(omitted)+" 个。";

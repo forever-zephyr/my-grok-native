@@ -89,6 +89,10 @@ struct Db {
              "CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY AUTOINCREMENT,"
              "chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,q TEXT NOT NULL,a TEXT NOT NULL);"
              "CREATE INDEX IF NOT EXISTS by_chat ON turns(chat,id);"
+             "CREATE TABLE IF NOT EXISTS message_marks(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+             "turn INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,"
+             "side TEXT NOT NULL CHECK(side IN ('q','a')),UNIQUE(turn,side));"
+             "CREATE TABLE IF NOT EXISTS manual_scroll(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS turn_info(turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,"
              "info TEXT NOT NULL);"
              "CREATE TABLE IF NOT EXISTS variants(turn INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,"
@@ -142,6 +146,9 @@ void storeDraft(Db&,const Text& owner,const Text& chat,const Json&);
 Json loadDraft(Db&,const Text& owner,const Text& chat);
 void consumeDraft(Db&,const Text& owner,const Text& chat,const Text& fork,const Text& submitted);
 Json starters();
+Json messageIndex(Db&,const Text& owner,const Text& chat,int page,const Json&);
+Json jumpTurn(Db&,const Text& owner,const Text& chat,int page,const Json&);
+Json markMessage(Db&,const Text& owner,const Text& chat,const Json&);
 Json findTurn(Db&,const Text& owner,const Text& chat,int page,const Json&);
 void removeTurn(Db&,const Text& owner,const Text& chat,const Json&);
 Json quoteTurn(Db&,const Text& owner,const Text& chat,const Json&);

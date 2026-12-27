@@ -98,8 +98,10 @@ Json message(const Json& msg,Archive& zip,bool originals){
 }
 struct Node {
     Json items=Json::array();
+    bool marked=false;
     int selected=-1;
     void store(Json& turn,const char* side){
+        if(marked) turn["marks"]=turn.value("marks","")+side;
         auto& current=items.at(selected);
         turn[side]=std::move(current["text"]);
         current.erase("text");
@@ -163,8 +165,14 @@ Json legacyBackup(const Text& bytes,ImportStats& stats){
             folders.push_back(label);
         }
     }
+    // Old My Grok stores a node reference, not a frozen copy of its text.
+    bool hasMarks=Query(db,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='favorites' "
+                            "AND upper(sql) NOT LIKE '%VIRTUAL TABLE%'").next() &&
+        Query(db,"SELECT 1 FROM pragma_table_info('message_node') WHERE name='id'").next() &&
+        Query(db,"SELECT count(*) FROM pragma_table_info('favorites') WHERE name IN ('ref_key','type')").one()=="2";
     const Text sql=Text("SELECT c.id,c.title,n.messages,n.select_index,")+(hasPin?"c.is_pinned":"0")+
                   (hasFolders?",c.assistant_id,c.folder_id":"")+
+                  (hasMarks?",EXISTS(SELECT 1 FROM favorites f WHERE f.type='node' AND f.ref_key='node:'||c.id||':'||n.id)":"")+
                   " FROM ConversationEntity AS c "
                   "JOIN message_node AS n ON c.id=n.conversation_id ORDER BY c.update_at,c.id,n.node_index";
     Query rows(db,sql.c_str());
@@ -187,6 +195,7 @@ Json legacyBackup(const Text& bytes,ImportStats& stats){
         if(role!="user" && role!="assistant") continue;
         require(list.size()<=256,"单条旧消息超过 256 个版本");
         Node node;
+        node.marked=hasMarks && rows.get(hasFolders?7:5)=="1";
         for(size_t i=0;i<list.size();++i){
             if(list[i].value("role","")!=role){++stats.skipped;continue;}
             auto item=message(list[i],archive,stats.originals);

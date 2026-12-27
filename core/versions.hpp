@@ -3,7 +3,7 @@
 
 namespace native::detail {
 struct ImportStats {
-    size_t versions=0, restored=0, omitted=0, bytes=0, skipped=0, skippedFolders=0;
+    size_t marks=0, versions=0, restored=0, omitted=0, bytes=0, skipped=0, skippedFolders=0;
     bool originals=false;
     Text summary() const;
 };

@@ -21,6 +21,7 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
     while(profiles.next()) {
         Json p={{"name",profiles.get(1)},{"model",profiles.get(2)},{"proxy",profiles.get(3)},{"chats",Json::array()}};
         if(chat.empty()) ChatContext::read(d,profiles.get(0),{}).exportTo(p);
+        if(chat.empty() && Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{profiles.get(0)}).next()) p["follow"]=false;
         exportFolders(d,profiles.get(0),chat,p);
         auto favorites=favoriteModels(d,profiles.get(0));
         if(!favorites.empty()) p["favorites"]=std::move(favorites);
@@ -33,11 +34,13 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
             if(chats.get(3)=="1") chat["pinned"]=true;
             ChatContext::read(d,profiles.get(0),chats.get(0)).exportTo(chat);
             bound(chat);
-            Query turns(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id),id,EXISTS(SELECT 1 FROM variants WHERE turn=turns.id) FROM turns WHERE chat=? ORDER BY id",{chats.get(0)});
+            Query turns(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id),id,EXISTS(SELECT 1 FROM variants WHERE turn=turns.id),"
+                          "(SELECT group_concat(side,'' ORDER BY side) FROM message_marks WHERE turn=turns.id) FROM turns WHERE chat=? ORDER BY id",{chats.get(0)});
             while(turns.next()){
                 Json t={{"q",turns.get(0)},{"a",turns.get(1)}};
                 if(!turns.get(2).empty()) t["info"]=parse(turns.get(2));
                 if(turns.get(4)=="1") exportVersions(d,turns.get(3),t,originals,bytes);
+                if(!turns.get(5).empty()) t["marks"]=turns.get(5);
                 bound(t);
                 chat["turns"].push_back(std::move(t));
             }
@@ -64,7 +67,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
     require(!profiles.empty(),"备份里没有账号");
     require(profiles.size()<=256,"单次最多导入 256 个账号");
     for(auto& p:profiles) {
-        require(p.size()==4+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders")));
+        require(p.size()==4+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders"))+size_t(p.contains("follow")));
         Profile profile(p);
         auto original=profile.name;
         int suffix=1;
@@ -78,6 +81,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
         }
         auto id=addProfile(d,profile);
         if(first.empty()) first=id;
+        if(!p.value("follow",true)) Query(d,"INSERT INTO manual_scroll(owner) VALUES(?)",{id}).next();
         if(p.contains("context")) ChatContext::from(p.at("context"),true).save(d,id,{});
         if(p.contains("favorites")) {
             auto& list=array(p,"favorites");
@@ -99,9 +103,17 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
             if(c.contains("context")) ChatContext::from(c.at("context"),true).save(d,id,chat);
             if(c.value("pinned",false)) Query(d,"INSERT INTO pinned_chats(chat) VALUES(?)",{chat}).next();
             for(auto& t:array(c,"turns")){
-                require(t.size()==2+size_t(t.contains("info"))+size_t(t.contains("versions")));
+                require(t.size()==2+size_t(t.contains("info"))+size_t(t.contains("versions"))+size_t(t.contains("marks")));
                 auto turn=addTurn(d,chat,field(t,"q",65536),field(t,"a",1024*1024),checkedInfo(t.value("info",Json::object())));
                 restoreVersions(d,turn,t,stats);
+                if(t.contains("marks")){
+                    auto marks=field(t,"marks",2);
+                    require(marks=="a" || marks=="q" || marks=="aq" || marks=="qa","无效的消息收藏");
+                    for(char side:marks){
+                        Query(d,"INSERT INTO message_marks(turn,side) VALUES(?,?)",{turn,Text(1,side)}).next();
+                        ++stats.marks;
+                    }
+                }
             }
         }
     }
@@ -202,9 +214,14 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         Text op=field(j,"op",16), owner=j.value("owner",""), chat=j.value("chat","");
         int page=j.value("page",0);
         require(page>=0 && page<=100000 && owner.size()<=32 && chat.size()<=32);
-        if(op=="find" || op=="quote"){
-            d.exec(op=="find"?"BEGIN":"BEGIN IMMEDIATE");
-            auto result=op=="find"?findTurn(d,owner,chat,page,j):quoteTurn(d,owner,chat,j);
+        if(op=="find" || op=="quote" || op=="mark" || op=="index" || op=="jump"){
+            d.exec((op=="quote" || op=="mark")?"BEGIN IMMEDIATE":"BEGIN");
+            Json result;
+            if(op=="find") result=findTurn(d,owner,chat,page,j);
+            else if(op=="index") result=messageIndex(d,owner,chat,page,j);
+            else if(op=="jump") result=jumpTurn(d,owner,chat,page,j);
+            else if(op=="mark") result=markMessage(d,owner,chat,j);
+            else result=quoteTurn(d,owner,chat,j);
             d.exec("COMMIT");
             return result;
         }
@@ -387,6 +404,11 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 if(chat.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
                 else Query(d,"SELECT id FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
                 ChatContext::from(j.at("context"),false).save(d,owner,chat);
+                if(j.contains("follow")){
+                    require(chat.empty());
+                    Query(d,j.at("follow").get<bool>()?"DELETE FROM manual_scroll WHERE owner=?":
+                          "INSERT OR IGNORE INTO manual_scroll(owner) VALUES(?)",{owner}).next();
+                }
             } else if(op=="version") {
                 selectVersion(d,j);
             } else if(op=="pin") {
