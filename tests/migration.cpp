@@ -54,10 +54,11 @@ int main(){
     CHECK(db("LOCKED\nincorrect-password\n"+encrypted.dump()).contains("error"));
     CHECK(db(R"({"op":"export"})").dump()==saved);
     CHECK(db("LOCKED\ntemporary-test-fixture\n"+encrypted.dump()).at("accounts").size()==2);
-    Json many=Json::parse(saved);
+    Json many=Json::parse(saved).at("backup");
     auto& turns=many["accounts"][0]["chats"][0]["turns"];
     for(int i=1;i<52;++i) turns.push_back({{"q",std::to_string(i)},{"a","answer"}});
     auto loaded=db("IMPORT\n"+many.dump());
+    CHECK(!loaded.contains("error") && loaded.at("chats").size()==1);
     Json view={{"op","view"},{"owner",loaded.at("owner")},{"chat",loaded.at("chats")[0]["id"]}};
     auto latest=db(view.dump());
     CHECK(latest.at("older")==true && latest["turns"].size()==50);
