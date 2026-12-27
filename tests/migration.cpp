@@ -13,6 +13,10 @@ Text fixture(bool hasPin=true){
             "CREATE TABLE message_node(conversation_id TEXT,node_index INTEGER,messages TEXT,select_index INTEGER);"
             "INSERT INTO ConversationEntity VALUES('a','旧版测试',1,1);");
     if(!hasPin) db.exec("ALTER TABLE ConversationEntity DROP COLUMN is_pinned");
+    else db.exec("CREATE TABLE conversation_folder(id TEXT PRIMARY KEY,assistant_id TEXT,name TEXT);"
+                 "ALTER TABLE ConversationEntity ADD COLUMN assistant_id TEXT DEFAULT 'b';"
+                 "ALTER TABLE ConversationEntity ADD COLUMN folder_id TEXT DEFAULT 'work2';"
+                 "INSERT INTO conversation_folder VALUES('work','a','工作'),('work2','b','工作');");
     auto message=[](Text role,Text text){
         return Json{{"role",role},{"parts",Json::array({{{"type","text"},{"text",text}}})}};
     };
@@ -60,6 +64,9 @@ int main(){
     CHECK(!result.contains("error"));
     CHECK(result.at("accounts").size()==1 && !result["accounts"][0].at("ready").get<bool>());
     CHECK(result["chats"][0]["pinned"]==true);
+    CHECK(result.at("folders").size()==2);
+    CHECK(result.at("folders")[1].at("name")=="工作 (2)");
+    CHECK(result.at("chats")[0].at("folder")==result.at("folders")[1].at("id"));
     auto saved=db(R"({"op":"export"})").dump();
     CHECK(saved.find("ignored")==Text::npos && saved.find("选中的回复")!=Text::npos);
     CHECK(saved.find("其他回复")!=Text::npos && saved.find("file:///")==Text::npos);
@@ -89,6 +96,7 @@ int main(){
     CHECK(earlier.at("older")==false && earlier["turns"].size()==2);
     CHECK(earlier["turns"][1]["q"]=="1" && latest["turns"][0]["q"]=="2");
     auto unpinned=db("IMPORT\n"+fixture(false));
+    CHECK(unpinned.at("folders").empty());
     CHECK(unpinned.at("chats")[0].at("pinned")==false);
     auto media=db("MEDIA!\n\n"+fixture());
     CHECK(media.contains("summary") && media["summary"].get<Text>().find("已恢复 2")!=Text::npos);

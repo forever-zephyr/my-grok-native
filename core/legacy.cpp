@@ -1,4 +1,5 @@
 #include "versions.hpp"
+#include "folders.hpp"
 #include <map>
 #include <miniz.h>
 #include <cstring>
@@ -128,7 +129,42 @@ Json legacyBackup(const Text& bytes,ImportStats& stats){
             "不支持此版本的旧数据库");
     Json chats=Json::array();
     bool hasPin=Query(db,"SELECT 1 FROM pragma_table_info('ConversationEntity') WHERE name='is_pinned'").next();
+    bool hasFolders=Query(db,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_folder' "
+                             "AND upper(sql) NOT LIKE '%VIRTUAL TABLE%'").next() &&
+        Query(db,"SELECT count(*) FROM pragma_table_info('ConversationEntity') WHERE name IN ('folder_id','assistant_id')").one()=="2" &&
+        Query(db,"SELECT count(*) FROM pragma_table_info('conversation_folder') WHERE name IN ('id','assistant_id','name')").one()=="3";
+    // Several legacy assistants may have independent folders with the same name.
+    std::map<std::pair<Text,Text>,Text> labels;
+    std::set<Text> used;
+    Json folders=Json::array();
+    if(hasFolders){
+        Query names(db,"SELECT assistant_id,id,name FROM conversation_folder ORDER BY rowid");
+        while(names.next()){
+            auto assistant=names.get(0),id=names.get(1),name=trim(names.get(2));
+            if(assistant.empty() || id.empty() || assistant.size()>128 || id.size()>128 ||
+               name.empty() || name.size()>96 || labels.size()>=MaxFolders ||
+               std::any_of(name.begin(),name.end(),[](unsigned char c){return c<32 || c==127;})){
+                ++stats.skippedFolders;
+                continue;
+            }
+            auto key=std::make_pair(assistant,id);
+            if(labels.count(key)) continue;
+            Text label=name;
+            for(int suffix=2;;++suffix){
+                auto folded=label;
+                for(auto& c:folded) if(c>='A' && c<='Z') c+=32;
+                if(label!="全部" && label!="未分类" && used.insert(folded).second) break;
+                auto tail=" ("+std::to_string(suffix)+")";
+                size_t n=std::min(name.size(),96-tail.size());
+                while(n<name.size() && (static_cast<unsigned char>(name[n])&0xc0)==0x80) --n;
+                label=name.substr(0,n)+tail;
+            }
+            labels.emplace(key,label);
+            folders.push_back(label);
+        }
+    }
     const Text sql=Text("SELECT c.id,c.title,n.messages,n.select_index,")+(hasPin?"c.is_pinned":"0")+
+                  (hasFolders?",c.assistant_id,c.folder_id":"")+
                   " FROM ConversationEntity AS c "
                   "JOIN message_node AS n ON c.id=n.conversation_id ORDER BY c.update_at,c.id,n.node_index";
     Query rows(db,sql.c_str());
@@ -177,6 +213,10 @@ Json legacyBackup(const Text& bytes,ImportStats& stats){
                 title.resize(n);
             }
             chats.push_back({{"title",title},{"model","grok-4.7"},{"turns",Json::array()}});
+            if(hasFolders){
+                auto label=labels.find({rows.get(5),rows.get(6)});
+                if(label!=labels.end()) chats.back()["folder"]=label->second;
+            }
             if(rows.get(4)=="1") chats.back()["pinned"]=true;
             started=true;
         }
@@ -189,6 +229,7 @@ Json legacyBackup(const Text& bytes,ImportStats& stats){
     stats.skipped+=question.items.size();
     require(!chats.empty(),"未发现可迁移的完整问答");
     Json account={{"name","旧版 My Grok"},{"model","grok-4.7"},{"proxy",""},{"chats",std::move(chats)}};
+    if(!folders.empty()) account["folders"]=std::move(folders);
     return {{"format","my-grok-native"},{"version",1},{"accounts",Json::array({std::move(account)})}};
 }
 }

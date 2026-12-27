@@ -2,6 +2,7 @@
 #include "inputs.hpp"
 #include "versions.hpp"
 #include "context.hpp"
+#include "folders.hpp"
 
 namespace native {
 namespace detail {
@@ -20,12 +21,15 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
     while(profiles.next()) {
         Json p={{"name",profiles.get(1)},{"model",profiles.get(2)},{"proxy",profiles.get(3)},{"chats",Json::array()}};
         if(chat.empty()) ChatContext::read(d,profiles.get(0),{}).exportTo(p);
+        exportFolders(d,profiles.get(0),chat,p);
         auto favorites=favoriteModels(d,profiles.get(0));
         if(!favorites.empty()) p["favorites"]=std::move(favorites);
         bound(p);
-        Query chats(d,"SELECT id,title,model,EXISTS(SELECT 1 FROM pinned_chats WHERE chat=chats.id) FROM chats WHERE owner=? AND (?='' OR id=?) ORDER BY rowid",{profiles.get(0),chat,chat});
+        Query chats(d,"SELECT id,title,model,EXISTS(SELECT 1 FROM pinned_chats WHERE chat=chats.id),"
+                      "(SELECT name FROM folders JOIN filed_chats ON folder=folders.id WHERE chat=chats.id) FROM chats WHERE owner=? AND (?='' OR id=?) ORDER BY rowid",{profiles.get(0),chat,chat});
         while(chats.next()){
             Json chat={{"title",chats.get(1)},{"model",chats.get(2)},{"turns",Json::array()}};
+            if(!chats.get(4).empty()) chat["folder"]=chats.get(4);
             if(chats.get(3)=="1") chat["pinned"]=true;
             ChatContext::read(d,profiles.get(0),chats.get(0)).exportTo(chat);
             bound(chat);
@@ -60,7 +64,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
     require(!profiles.empty(),"备份里没有账号");
     require(profiles.size()<=256,"单次最多导入 256 个账号");
     for(auto& p:profiles) {
-        require(p.size()==4+size_t(p.contains("favorites"))+size_t(p.contains("context")));
+        require(p.size()==4+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders")));
         Profile profile(p);
         auto original=profile.name;
         int suffix=1;
@@ -81,11 +85,17 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
             for(auto& m:list)
                 Query(d,"INSERT INTO favorites(owner,model) VALUES(?,?)",{id,modelId({{"model",m}})}).next();
         }
+        auto folders=importFolders(d,id,p);
         for(auto& c:array(p,"chats")){
-            require(c.size()==3+size_t(c.contains("pinned"))+size_t(c.contains("context")));
+            require(c.size()==3+size_t(c.contains("pinned"))+size_t(c.contains("context"))+size_t(c.contains("folder")));
             auto model=field(c,"model",128);
             require(model.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos);
             auto chat=addChat(d,id,model,field(c,"title",256));
+            if(c.contains("folder")){
+                auto found=folders.find(field(c,"folder",96));
+                require(found!=folders.end(),"备份中缺少关联文件夹");
+                fileChat(d,chat,found->second);
+            }
             if(c.contains("context")) ChatContext::from(c.at("context"),true).save(d,id,chat);
             if(c.value("pinned",false)) Query(d,"INSERT INTO pinned_chats(chat) VALUES(?)",{chat}).next();
             for(auto& t:array(c,"turns")){
@@ -296,6 +306,8 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             consumeDraft(d,owner,chat,anchor,j.at("text").get_ref<const Text&>());
             if(chat.empty()){
                 chat=addChat(d,owner,model,titleFor(q));
+                auto folder=selectedFolder(d,owner);
+                if(!folder.empty() && folder!="-") fileChat(d,chat,folder);
                 // Freeze only the instructions actually used for the first answer.
                 if(context.review) context.prompt.clear();
                 context.review=false;
@@ -309,6 +321,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                     Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,anchor}).one();
                     auto branch=addChat(d,owner,model,"分支 · "+titleFor(q));
                     context.save(d,owner,branch);
+                    Query(d,"INSERT INTO filed_chats(chat,folder) SELECT ?,folder FROM filed_chats WHERE chat=?",{branch,chat}).next();
                     Query prefix(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id),id FROM turns "
                                    "WHERE chat=? AND id<? ORDER BY id",{chat,anchor});
                     while(prefix.next()){
@@ -361,6 +374,9 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             } else if(op=="import") {
                 require(j.at("backup").dump().size()<=MaxFile);
                 owner=restore(d,j.at("backup"),stats); chat.clear();
+            } else if(op=="organize") {
+                organize(d,owner,j);
+                page=0;
             } else if(op=="context") {
                 if(chat.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
                 else Query(d,"SELECT id FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
@@ -397,7 +413,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 owner.clear(); chat.clear();
             } else throw Error{"未知操作"};
         }
-        auto result=(op=="version" || op=="context")?snapshot(d,owner,chat,page,j.value("search",""),j.value("before","")):
+        auto result=(op=="version" || op=="context" || op=="organize")?snapshot(d,owner,chat,page,j.value("search",""),j.value("before","")):
                                   snapshot(d,owner,chat,0);
         if(op=="import") result["summary"]=stats.summary();
         if(cleanupFailed) result["warning"]="对话已保存，临时文档删除失败，请在官方文件管理中核对";

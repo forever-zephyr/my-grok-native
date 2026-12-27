@@ -1,5 +1,6 @@
 #include "versions.hpp"
 #include "context.hpp"
+#include "folders.hpp"
 
 namespace native::detail {
 Text addChat(Db& d, const Text& owner, const Text& model, const Text& title) {
@@ -38,12 +39,14 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
                             {"proxy",rows.get(3)},{"hasDraft",rows.get(5)=="1"},{"ready",rows.get(4)=="1"}});
     }
     if (!owner.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
+    auto folder=selectedFolder(d,owner);
     Query list(d,"SELECT id,title,model,EXISTS(SELECT 1 FROM pinned_chats WHERE chat=chats.id) AS pinned,"
-                 "EXISTS(SELECT 1 FROM drafts WHERE chat=chats.id) FROM chats WHERE owner=? AND "
+                 "EXISTS(SELECT 1 FROM drafts WHERE chat=chats.id),m.folder FROM chats "
+                 "LEFT JOIN filed_chats m ON m.chat=chats.id WHERE owner=? AND (?='' OR ifnull(m.folder,'-')=?) AND "
                  "(?='' OR instr(lower(title),lower(?)) OR EXISTS (SELECT 1 FROM turns t WHERE t.chat=chats.id "
                  "AND (instr(lower(t.q),lower(?)) OR instr(lower(t.a),lower(?))))) ORDER BY pinned DESC,"
-                 "(SELECT max(id) FROM turns WHERE chat=chats.id) DESC LIMIT 51 OFFSET ?",{owner,search,search,search,search,std::to_string(page*50)});
-    while(list.next()) chats.push_back({{"id",list.get(0)},{"title",list.get(1)},{"model",list.get(2)},{"pinned",list.get(3)=="1"},{"hasDraft",list.get(4)=="1"}});
+                 "(SELECT max(id) FROM turns WHERE chat=chats.id) DESC LIMIT 51 OFFSET ?",{owner,folder,folder,search,search,search,search,std::to_string(page*50)});
+    while(list.next()) chats.push_back({{"id",list.get(0)},{"title",list.get(1)},{"model",list.get(2)},{"pinned",list.get(3)=="1"},{"hasDraft",list.get(4)=="1"},{"folder",list.get(5)}});
     bool more=chats.size()>50;
     if(more) chats.erase(50);
     Text model,title;
@@ -72,6 +75,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
         std::reverse(messages.begin(),messages.end());
     }
     return {{"accounts",accounts},{"owner",owner},{"chat",chat},{"chats",chats},{"model",model},
+            {"folders",folderList(d,owner)},{"folder",folder},
             {"draft",loadDraft(d,owner,chat)},{"starters",!owner.empty() && chat.empty()?starters():Json::array()},
             {"turns",messages},{"context",ChatContext::read(d,owner,chat).view()},{"more",more},{"page",page},{"search",search},
             {"title",title},{"pinned",pinned},{"favorites",favoriteModels(d,owner)},{"older",older},{"before",before}};

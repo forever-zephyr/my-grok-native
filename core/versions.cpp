@@ -31,6 +31,7 @@ Text ImportStats::summary() const {
     if(versions) s+=" 其他版本 "+std::to_string(versions)+" 条。";
     if(restored) s+=" 已恢复 "+std::to_string(restored)+" 个附件。";
     if(omitted) s+=" 仅保留名称 "+std::to_string(omitted)+" 个。";
+    if(skippedFolders) s+=" 未恢复 "+std::to_string(skippedFolders)+" 个文件夹，相关对话保留在未分类中。";
     if(skipped) s+=" 跳过 "+std::to_string(skipped)+" 条无可迁移内容或无法配对的消息。";
     return s;
 }
