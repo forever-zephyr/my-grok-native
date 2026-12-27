@@ -4,8 +4,9 @@ namespace native::detail {
 Text addChat(Db& d, const Text& owner, const Text& model, const Text& title) {
     return Query(d,"INSERT INTO chats(owner,model,title) VALUES(?,?,?) RETURNING id",{owner,model,title}).one();
 }
-void addTurn(Db& d, const Text& chat, const Text& q, const Text& a) {
+void addTurn(Db& d, const Text& chat, const Text& q, const Text& a,const Json& info) {
     Query(d,"INSERT INTO turns(chat,q,a) VALUES(?,?,?)",{chat,q,a}).next();
+    if(!info.empty()) Query(d,"INSERT INTO turn_info(turn,info) VALUES(last_insert_rowid(),?)",{info.dump()}).next();
 }
 Json favoriteModels(Db& d,const Text& owner) {
     Json ids=Json::array();
@@ -39,7 +40,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
             require(before.size()<=20 && before.find_first_not_of("0123456789")==Text::npos);
             Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,before}).one();
         }
-        Query history(d,"SELECT q,a,id FROM turns WHERE chat=? AND (?='' OR id<?) ORDER BY id DESC LIMIT 51",
+        Query history(d,"SELECT q,a,id,(SELECT info FROM turn_info WHERE turn=turns.id) FROM turns WHERE chat=? AND (?='' OR id<?) ORDER BY id DESC LIMIT 51",
                       {chat,before,before});
         size_t size=0;
         while(history.next()) {
@@ -47,6 +48,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
             size+=q.size()+a.size();
             if(messages.size()>=50 || size>2*1024*1024) {older=true;break;}
             messages.push_back({{"q",q},{"a",a},{"id",history.get(2)}});
+            if(!history.get(3).empty()) messages.back()["info"]=parse(history.get(3));
             auto spans=richText(a);
             if(!spans.empty()) messages.back()["spans"]=std::move(spans);
         }

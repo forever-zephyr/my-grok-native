@@ -20,7 +20,7 @@ size_t receive(char* buf,size_t size,size_t count,void* ptr) noexcept {
     if(call.cancel) return 0;
     long status=0;
     curl_easy_getinfo(call.handle,CURLINFO_RESPONSE_CODE,&status);
-    if(status!=200) return 0; // Never expose provider error bodies or proxy responses.
+    if(status<200 || status>=300) return 0; // Never expose provider error bodies or proxy responses.
     try { call.sink(Text(buf,size*count));return size*count; }
     catch(...) {call.failure=std::current_exception();return 0;}
 }
@@ -64,9 +64,17 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
         headers.reset(next);
     };
     add("Authorization: Bearer "+request.key);
-    add("Content-Type: application/json");
-    add(request.models?"Accept: application/json":"Accept: text/event-stream");
-    ok(curl_easy_setopt(h,CURLOPT_URL,request.models?"https://api.grok.com/v1/models":"https://api.grok.com/v1/responses"));
+    const bool deleting=!request.removeId.empty();
+    const bool chat=!request.models && !request.file && !deleting;
+    Text endpoint="https://api.grok.com/v1/";
+    if(deleting) {
+        if(request.removeId.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")!=Text::npos)
+            throw Error{"无效的文件标识"};
+        endpoint+="files/"+request.removeId;
+    } else endpoint+=request.models?"models":request.file?"files":"responses";
+    if(chat) add("Content-Type: application/json");
+    add(chat?"Accept: text/event-stream":"Accept: application/json");
+    ok(curl_easy_setopt(h,CURLOPT_URL,endpoint.c_str()));
     ok(curl_easy_setopt(h,CURLOPT_PROTOCOLS_STR,"https"));
     ok(curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L));
     ok(curl_easy_setopt(h,CURLOPT_SSL_VERIFYPEER,1L));
@@ -88,14 +96,33 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
     ok(curl_easy_setopt(h,CURLOPT_HEADEROPT,long(CURLHEADER_SEPARATE)));
     ok(curl_easy_setopt(h,CURLOPT_HTTPHEADER,headers.get()));
     ok(curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L));
-    ok(curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,20L));
-    ok(curl_easy_setopt(h,CURLOPT_TIMEOUT,request.models?40L:360L));
+    ok(curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,deleting?4L:20L));
+    ok(curl_easy_setopt(h,CURLOPT_TIMEOUT,deleting?8L:request.models?40L:360L));
     ok(curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,receive));
     ok(curl_easy_setopt(h,CURLOPT_WRITEDATA,&call));
     ok(curl_easy_setopt(h,CURLOPT_XFERINFOFUNCTION,progress));
     ok(curl_easy_setopt(h,CURLOPT_XFERINFODATA,&call));
     ok(curl_easy_setopt(h,CURLOPT_NOPROGRESS,0L));
-    if(!request.models) ok(curl_easy_setopt(h,CURLOPT_POSTFIELDS,request.body.c_str()));
+    std::unique_ptr<curl_mime,decltype(&curl_mime_free)> form(nullptr,curl_mime_free);
+    if(request.file){
+        form.reset(curl_mime_init(h));
+        if(!form) throw Error{"无法创建文档上传请求"};
+        auto part=[&](const char* name){
+            auto p=curl_mime_addpart(form.get());
+            if(!p) throw Error{"内存不足"};
+            ok(curl_mime_name(p,name));
+            return p;
+        };
+        // The Files API requires the expiration field before the file part.
+        ok(curl_mime_data(part("expires_after"),"3600",CURL_ZERO_TERMINATED));
+        ok(curl_mime_data(part("purpose"),"assistants",CURL_ZERO_TERMINATED));
+        auto doc=part("file");
+        ok(curl_mime_filename(doc,request.filename.c_str()));
+        ok(curl_mime_type(doc,request.mime.c_str()));
+        ok(curl_mime_data(doc,request.file->data(),request.file->size()));
+        ok(curl_easy_setopt(h,CURLOPT_MIMEPOST,form.get()));
+    } else if(deleting) ok(curl_easy_setopt(h,CURLOPT_CUSTOMREQUEST,"DELETE"));
+    else if(chat) ok(curl_easy_setopt(h,CURLOPT_POSTFIELDS,request.body.c_str()));
     auto rc=curl_easy_perform(h);
     if(cancel) throw Error{"已停止，输入已保留"};
     if(call.failure) std::rethrow_exception(call.failure);
@@ -103,9 +130,10 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
     curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);
     if(code==401 || code==403) throw Error{"请检查 API Key 和访问权限"};
     if(code==429) throw Error{"请求受限，请检查额度或稍后重试"};
+    if(deleting && code==404) return;
     if(code==400 || code==404) throw Error{"请检查模型 ID 和输入内容"};
-    if(code!=0 && code!=200) throw Error{"服务请求失败，HTTP "+std::to_string(code)};
+    if(code!=0 && (code<200 || code>=300)) throw Error{"服务请求失败，HTTP "+std::to_string(code)};
     if(rc==CURLE_PEER_FAILED_VERIFICATION) throw Error{"TLS 证书校验失败，连接已阻止"};
-    if(rc!=CURLE_OK || code!=200) throw Error{"连接失败，请检查网络或此账号的代理"};
+    if(rc!=CURLE_OK || code<200 || code>=300) throw Error{"连接失败，请检查网络或此账号的代理"};
 }
 }

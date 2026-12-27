@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "inputs.hpp"
 
 namespace native {
 namespace detail {
@@ -22,9 +23,10 @@ Json backup(Db& d,const Text& owner,const Text& chat) {
         while(chats.next()){
             Json chat={{"title",chats.get(1)},{"model",chats.get(2)},{"turns",Json::array()}};
             bound(chat);
-            Query turns(d,"SELECT q,a FROM turns WHERE chat=? ORDER BY id",{chats.get(0)});
+            Query turns(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id) FROM turns WHERE chat=? ORDER BY id",{chats.get(0)});
             while(turns.next()){
                 Json t={{"q",turns.get(0)},{"a",turns.get(1)}};
+                if(!turns.get(2).empty()) t["info"]=parse(turns.get(2));
                 bound(t);
                 chat["turns"].push_back(std::move(t));
             }
@@ -77,8 +79,8 @@ Text restore(Db& d,const Json& file) {
             require(model.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos);
             auto chat=addChat(d,id,model,field(c,"title",256));
             for(auto& t:array(c,"turns")){
-                require(t.size()==2);
-                addTurn(d,chat,field(t,"q",65536),field(t,"a",1024*1024));
+                require(t.size()==(t.contains("info")?3:2));
+                addTurn(d,chat,field(t,"q",65536),field(t,"a",1024*1024),checkedInfo(t.value("info",Json::object())));
             }
         }
     }
@@ -87,6 +89,7 @@ Text restore(Db& d,const Json& file) {
 class Stream {
     Text pending,data;
     Sink emit;
+    Json& info;
     size_t bytes=0;
     void event() {
         if(data.empty()) return;
@@ -96,7 +99,13 @@ class Stream {
         auto type=j.value("type","");
         if(type=="error" || type=="response.failed" || type=="response.incomplete")
             throw Error{"响应未完成，请检查模型或额度后重试"};
-        if(type=="response.completed") {done=true;return;}
+        if(type=="response.output_text.annotation.added") recordResponse(j,info);
+        if(type=="response.completed") {
+            if(j.contains("response") && j["response"].is_object())
+                require(j["response"].value("status","completed")=="completed","响应未完成");
+            recordResponse(j,info);
+            done=true;return;
+        }
         if(type=="response.output_text.delta"){
             require(!done);
             auto piece=field(j,"delta",1024*1024,true);
@@ -108,7 +117,7 @@ class Stream {
 public:
     Text answer;
     bool done=false;
-    explicit Stream(const Sink& out):emit(out){}
+    Stream(const Sink& out,Json& metadata):emit(out),info(metadata){}
     void feed(const Text& part){
         bytes+=part.size();
         require(bytes<=MaxFile,"响应过大");
@@ -141,9 +150,10 @@ Text titleFor(const Text& q) {
 
 using namespace detail;
 Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& emit,
-         const std::atomic_bool& cancel,const Transport& send) {
+         const std::atomic_bool& cancel,const Transport& send,const std::vector<Text>& files) {
     try {
         Db d(dbPath);
+        bool cleanupFailed=false;
         // A file is always a single JSON value. It cannot supply command fields.
         Json j;
         if(command.rfind("IMPORT\n",0)==0 || command.rfind("LOCKED\n",0)==0) {
@@ -202,7 +212,8 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 require(!ids.empty(),"没有可用模型");
                 return {{"models",ids}};
             }
-            auto q=field(j,"text",65536);
+            auto q=field(j,"text",65536,!files.empty());
+            if(trim(q).empty()) q="请分析所附内容。";
             Text anchor=j.value("fork","");
             require(anchor.empty() || (!chat.empty() && anchor.size()<=20 &&
                     anchor.find_first_not_of("0123456789")==Text::npos),"分支位置无效");
@@ -222,10 +233,17 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 }
                 std::reverse(input.begin(),input.end());
             }
-            input.push_back({{"role","user"},{"content",q}});
-            req.body=Json{{"model",model},{"input",input},{"stream",true},{"store",false}}.dump();
-            Stream stream(emit);
-            send(req,[&](const Text& s){stream.feed(s);},cancel);
+            Inputs attachments(req,send);
+            Stream stream(emit,attachments.info);
+            try {
+                req.body=attachments.payload(j,files,std::move(input),model,q,cancel).dump();
+                if(cancel) throw Error{"已停止，输入已保留"};
+                send(req,[&](const Text& s){stream.feed(s);},cancel);
+            } catch(...) {
+                if(!attachments.cleanup()) throw Error{"发送未完成，临时文档删除失败，请在官方文件管理中核对"};
+                throw;
+            }
+            cleanupFailed=!attachments.cleanup();
             if(cancel) throw Error{"已停止，输入已保留"};
             stream.feed("\n\n");
             require(stream.done && !trim(stream.answer).empty(),"响应不完整，未写入历史");
@@ -238,12 +256,14 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 if(!anchor.empty()){
                     Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,anchor}).one();
                     auto branch=addChat(d,owner,model,"分支 · "+titleFor(q));
-                    Query(d,"INSERT INTO turns(chat,q,a) SELECT ?,q,a FROM turns WHERE chat=? AND id<? ORDER BY id",
-                          {branch,chat,anchor}).next();
+                    Query prefix(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id) FROM turns "
+                                   "WHERE chat=? AND id<? ORDER BY id",{chat,anchor});
+                    while(prefix.next()) addTurn(d,branch,prefix.get(0),prefix.get(1),
+                        prefix.get(2).empty()?Json::object():parse(prefix.get(2)));
                     chat=branch;
                 }
             }
-            addTurn(d,chat,q,stream.answer);
+            addTurn(d,chat,q,stream.answer,attachments.info);
         } else {
             d.exec("BEGIN IMMEDIATE");
             if(op=="save") {
@@ -312,6 +332,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             } else throw Error{"未知操作"};
         }
         auto result=snapshot(d,owner,chat,0);
+        if(cleanupFailed) result["warning"]="对话已保存，临时文档删除失败，请在官方文件管理中核对";
         d.exec("COMMIT");
         return result;
     } catch(const Error& e) {return {{"error",e.message}};}

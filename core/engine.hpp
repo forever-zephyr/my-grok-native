@@ -3,6 +3,7 @@
 #include <atomic>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace native {
 using Json = nlohmann::json;
@@ -12,14 +13,18 @@ using Vault = std::function<Text(bool seal, const Text& account, const Text& byt
 struct Request {
     Text key, proxy, body, proxyAuth;
     bool models = false;
+    Text mime,filename,removeId;
+    const Text* file=nullptr; // Borrowed only for the synchronous multipart request.
 };
 using Transport = std::function<void(const Request&, const Sink&, const std::atomic_bool&)>;
 struct Error { Text message; };
 void https(const Request&, const Sink&, const std::atomic_bool&);
+constexpr size_t MaxAttachments = 8 * 1024 * 1024;
 constexpr size_t MaxFile = 16 * 1024 * 1024;
 Json richText(const Text& raw);
 
 // Call serially on a worker. Only the cancel flag crosses threads.
 Json run(const Text& dbPath, const Text& command, const Vault& vault,
-         const Sink& delta, const std::atomic_bool& cancel, const Transport& send = https);
+         const Sink& delta, const std::atomic_bool& cancel, const Transport& send = https,
+         const std::vector<Text>& files = {});
 }

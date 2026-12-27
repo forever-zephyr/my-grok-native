@@ -1,0 +1,68 @@
+#include "engine.hpp"
+#include <cstdio>
+#include <iostream>
+#include <stdexcept>
+using namespace native;
+#define CHECK(x) do{if(!(x)) throw std::runtime_error("failed on line "+std::to_string(__LINE__));}while(false)
+
+int main(){
+    const char* db="inputs.db";
+    std::remove(db);
+    std::atomic_bool stop{false};
+    int uploads=0,deletes=0,requests=0;
+    bool fail=false,failDelete=false,cancel=false;
+    Json sent;
+    Vault vault=[](bool,const Text&,const Text& bytes){return bytes;};
+    Transport fake=[&](const Request& req,const Sink& write,const std::atomic_bool& flag){
+        CHECK(req.key=="fixture" && req.proxy=="http://proxy:3128" && req.proxyAuth=="name:password");
+        if(req.file){
+            CHECK(req.filename=="document3.pdf" && req.mime=="application/pdf" && *req.file=="%PDF-sample");
+            ++uploads;
+            write(R"({"id":"file_sample","expires_at":1800000000})");
+        }else if(!req.removeId.empty()){
+            CHECK(req.removeId=="file_sample" && !flag); ++deletes;
+            if(failDelete) throw Error{"delete failed"};
+        }else{
+            ++requests;
+            sent=Json::parse(req.body);
+            if(fail) throw Error{"offline"};
+            if(cancel) stop=true;
+            write("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Summary\"}\n\n");
+            write(R"(data: {"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15,"num_server_side_tools_used":1},"output":[{"content":[{"annotations":[{"type":"url_citation","url":"https://example.org/test","title":"Reference"},{"type":"url_citation","url":"file:///ignored"}]}]}]}})");
+        }
+    };
+    auto execute=[&](Json cmd,std::vector<Text> files={}){
+        return run(db,cmd.dump(),vault,[](const Text&){},stop,fake,files);
+    };
+    auto profile=execute({{"op","save"},{"model","grok-4.7"},{"key","fixture"},{"name","sample"},
+        {"proxy","http://proxy:3128"},{"auth","name:password"}});
+    Json q={{"op","send"},{"owner",profile.at("owner")},{"text","help"},{"files",{"a.txt","b.png","private.pdf"}},
+            {"tools",{"web_search","x_search","code_interpreter"}}};
+    std::vector<Text> files={"confidential-body",Text("\x89PNG\r\n\x1a\n")+Text(25,'x'),"%PDF-sample"};
+    auto result=execute(q,files);
+    CHECK(!result.contains("error") && requests==1 && uploads==1 && deletes==1);
+    CHECK(sent["tools"].size()==3 && sent["store"]==false);
+    auto& parts=sent["input"][0]["content"];
+    CHECK(parts[0]["type"]=="input_text" && parts[1]["image_url"].get<Text>().find("data:image/png;base64,")==0);
+    CHECK(parts[2]["file_id"]=="file_sample" && parts[3]["text"]=="help");
+    auto info=result.at("turns")[0]["info"];
+    CHECK(info["usage"]["total_tokens"]==15 && info["sources"].size()==1 && info["files"].size()==3);
+    Json file=execute({{"op","export"}}).at("backup");
+    CHECK(file.dump().find("confidential-body")==Text::npos && file.dump().find("file_sample")==Text::npos);
+    auto imported=execute({{"op","import"},{"backup",file}});
+    CHECK(imported.at("accounts").size()==2);
+    auto next=execute({{"op","send"},{"owner",profile["owner"]},{"chat",result["chat"]},{"text","again"}});
+    CHECK(!next.contains("error") && !sent.contains("tools") && sent.dump().find("confidential-body")==Text::npos);
+    auto invalid=q;
+    invalid["tools"]={"unregistered"};
+    CHECK(execute(invalid,files).contains("error") && uploads==1);
+    CHECK(execute(q,{"bad","fake","%PDF-sample"}).contains("error") && uploads==1);
+    fail=true;
+    CHECK(execute(q,files).contains("error") && deletes==2);
+    fail=false;cancel=true;
+    CHECK(execute(q,files).contains("error") && deletes==3);
+    cancel=false;stop=false;failDelete=true;
+    CHECK(execute(q,files).contains("warning") && deletes==4);
+    std::remove(db);
+    std::cout<<"Multimodal input, hosted tools, citations, privacy and file cleanup passed\n";
+}

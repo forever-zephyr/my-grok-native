@@ -72,7 +72,9 @@ struct Db {
              "CREATE INDEX IF NOT EXISTS by_owner ON chats(owner);"
              "CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY AUTOINCREMENT,"
              "chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,q TEXT NOT NULL,a TEXT NOT NULL);"
-             "CREATE INDEX IF NOT EXISTS by_chat ON turns(chat,id);");
+             "CREATE INDEX IF NOT EXISTS by_chat ON turns(chat,id);"
+             "CREATE TABLE IF NOT EXISTS turn_info(turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,"
+             "info TEXT NOT NULL);");
     }
     void exec(const char* sql) {
         require(sqlite3_exec(db.get(),sql,nullptr,nullptr,nullptr)==SQLITE_OK,"数据库操作失败，请检查存储空间");
@@ -114,7 +116,7 @@ inline Text modelId(const Json& j) {
     return id;
 }
 Text addChat(Db&,const Text&,const Text&,const Text&);
-void addTurn(Db&,const Text&,const Text&,const Text&);
+void addTurn(Db&,const Text&,const Text&,const Text&,const Json& info=Json::object());
 Json snapshot(Db&,Text,const Text&,int,const Text& search="",const Text& before="");
 Json favoriteModels(Db&,const Text&);
 Json legacyBackup(const Text&);
