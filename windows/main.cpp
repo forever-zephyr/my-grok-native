@@ -23,7 +23,7 @@ namespace fs = std::filesystem;
 enum Control {
     Accounts=100, Add, Edit, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
-    SwitchModel, Favorite, Earlier, Latest, FindMessage, CloseFind, MoreTurn, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
+    SwitchModel, Favorite, Earlier, Latest, FindMessage, CloseFind, Bookmarks, Outline, Follow, MoreTurn, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
 };
 constexpr UINT Finished=WM_APP+1;
@@ -78,16 +78,47 @@ Text value(int id){
 }
 void set(int id,const Text& s){SetWindowTextW(controls[id],wide(s).c_str());}
 LRESULT msg(int id,UINT m,WPARAM a=0,LPARAM b=0){return SendMessageW(controls[id],m,a,b);}
+constexpr int MaxLogChars=5000000;
+bool following=true;
+void followStream(bool enabled){
+    following=enabled;
+    set(Follow,enabled?"暂停跟随":"继续跟随");
+    if(enabled){
+        msg(Log,EM_SETSEL,MaxLogChars,MaxLogChars);
+        msg(Log,EM_SCROLLCARET);
+    }
+}
+LRESULT CALLBACK logEvents(HWND h,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR){
+    if(busy && operation=="send" && following &&
+       ((m==WM_MOUSEWHEEL && GET_WHEEL_DELTA_WPARAM(wp)>0) || m==WM_LBUTTONDOWN ||
+        (m==WM_VSCROLL && LOWORD(wp)!=SB_ENDSCROLL) ||
+        (m==WM_KEYDOWN && (wp==VK_PRIOR || wp==VK_UP || wp==VK_HOME))))
+        followStream(false);
+    return DefSubclassProc(h,m,wp,lp);
+}
 void append(const Text& s,const Text& style="plain"){
     Wide text;
     for(auto c:wide(s)){
         if(c==L'\n' && (text.empty() || text.back()!=L'\r')) text+=L'\r';
         text+=c;
     }
-    msg(Log,EM_SETSEL,-1,-1);
+    const bool paused=busy && operation=="send" && !following;
+    CHARRANGE selection{};
+    POINT scroll{};
+    if(paused){
+        msg(Log,EM_EXGETSEL,0,(LPARAM)&selection);
+        msg(Log,EM_GETSCROLLPOS,0,(LPARAM)&scroll);
+        msg(Log,WM_SETREDRAW,FALSE);
+    }
+    msg(Log,EM_SETSEL,MaxLogChars,MaxLogChars);
     conversation::format(controls[Log],style);
     msg(Log,EM_REPLACESEL,FALSE,reinterpret_cast<LPARAM>(text.c_str()));
-    if(busy) msg(Log,EM_SCROLLCARET);
+    if(paused){
+        msg(Log,EM_EXSETSEL,0,(LPARAM)&selection);
+        msg(Log,EM_SETSCROLLPOS,0,(LPARAM)&scroll);
+        msg(Log,WM_SETREDRAW,TRUE);
+        InvalidateRect(controls[Log],nullptr,FALSE);
+    }else if(busy) msg(Log,EM_SCROLLCARET);
 }
 Text protect(bool seal,const Text& id,const Text& input){
     DATA_BLOB data{DWORD(input.size()),(BYTE*)input.data()},extra{DWORD(id.size()),(BYTE*)id.data()},out{};
@@ -218,17 +249,23 @@ void layout(){
         place(SearchText,14,147,182,30);place(SearchButton,202,146,60,32);
         place(FolderList,14,185,164,310);place(Organize,184,184,78,32);
         place(History,14,223,side,h-397);
-        place(Prev,14,h-166,120,32);place(Next,142,h-166,120,32);
+        place(Prev,14,h-166,71,32);place(Next,91,h-166,71,32);place(Bookmarks,168,h-166,94,32);
+        EnableWindow(controls[Bookmarks],!busy && !from(state,"owner").empty());
         place(PinChat,14,h-128,120,32);place(DeleteChat,142,h-128,120,32);
         place(Import,14,h-82,120,34);place(Export,142,h-82,120,34);
         int right=w-x-16;
-        place(ChatTitle,x,15,right-238,30);place(RenameTitle,w-248,14,78,32);
-        place(FindMessage,w-164,14,64,32);place(Header,w-93,19,77,24);
+        place(ChatTitle,x,15,right-303,30);place(RenameTitle,w-313,14,78,32);
+        place(Outline,w-229,14,59,32);place(FindMessage,w-164,14,64,32);place(Header,w-93,19,77,24);
+        EnableWindow(controls[Outline],!busy && !state.at("turns").empty());
         EnableWindow(controls[FindMessage],!busy && !state.at("turns").empty());
         place(ActiveModel,x,56,right-245,300);place(SwitchModel,w-254,54,68,32);
         place(Favorite,w-180,54,82,32);place(ModelList,w-92,54,76,32);
-        const bool finding=state.contains("match");
-        const bool paging=finding || state.value("older",false) || !from(state,"before").empty();
+        const bool streaming=busy && operation=="send";
+        ShowWindow(controls[Follow],streaming?SW_SHOW:SW_HIDE);
+        EnableWindow(controls[Follow],streaming);
+        place(Follow,x,94,116,30);
+        const bool finding=state.contains("match") && !streaming;
+        const bool paging=!streaming && (finding || state.value("older",false) || !from(state,"before").empty());
         ShowWindow(controls[Earlier],paging?SW_SHOW:SW_HIDE);
         ShowWindow(controls[Latest],paging?SW_SHOW:SW_HIDE);
         place(Earlier,x,94,148,30);place(Latest,x+156,94,125,30);
@@ -238,7 +275,7 @@ void layout(){
         place(CloseFind,x+289,94,110,30);
         EnableWindow(controls[Earlier],!busy && (finding?state.at("match").value("older",false):state.value("older",false)));
         EnableWindow(controls[Latest],!busy && (finding?state.at("match").value("newer",false):!from(state,"before").empty()));
-        place(Log,x,paging?132:96,right,h-(paging?371:335));
+        place(Log,x,(paging || streaming)?132:96,right,h-((paging || streaming)?371:335));
         place(Attach,x,h-231,80,32);place(ToolsButton,x+86,h-231,99,32);
         place(Dictate,x+191,h-231,61,32);place(ReadAloud,x+258,h-231,62,32);
         place(Versions,x+326,h-231,96,32);
@@ -355,7 +392,8 @@ void render(){
     CHARRANGE focus{};
     for(auto& t:state.at("turns")){
         bool matched=state.contains("match") && state.at("match").at("id")==t.at("id");
-        if(matched || from(t,"id")==selectedVersionTurn){
+        bool targeted=state.contains("target") && state.at("target").at("id")==t.at("id");
+        if(matched || targeted || from(t,"id")==selectedVersionTurn){
             focusRow=index;
             msg(Log,EM_EXGETSEL,0,(LPARAM)&focus);
             if(matched){
@@ -370,6 +408,11 @@ void render(){
         auto title=std::to_wstring(++index)+L" · "+previewText(t.at("q").get_ref<const Text&>(),64);
         msg(TurnList,CB_ADDSTRING,0,(LPARAM)title.c_str());
         auto heading=[&](const char* side,Text label){
+            if(targeted && state.at("target").at("side")==side){
+                msg(Log,EM_EXGETSEL,0,(LPARAM)&focus);
+                label+=" · 已定位";
+            }
+            if(from(t,"marks").find(side)!=Text::npos) label+=" · ★ 已收藏";
             if(t.contains("versions") && t["versions"].contains(side)){
                 const auto& v=t["versions"][side];
                 if(v["count"]>1) label+=" · 第 "+std::to_string(v["selected"].get<int>()+1)+" / "+v["count"].dump()+" 版";
@@ -456,7 +499,9 @@ void begin(Json cmd,fs::path file={}){
     if(operation=="send"){
         set(Send,"停止");
         if(state.at("turns").empty()) set(Log,"");
+        following=true;
         append("我\r\n"+from(cmd,"text")+"\r\n\r\nGrok\r\n");
+        followStream(state.value("follow",true));
     }
     if(operation=="models") set(settings?Fetch:ModelList,"停止");
     set(Status,"正在处理…");layout();
@@ -498,8 +543,12 @@ void begin(Json cmd,fs::path file={}){
         PostMessageW(win,Finished,0,0);
     });
 }
+void showIndex(const Json& index);
 void finish(){
     worker.join();busy=false;KillTimer(win,1);
+    POINT scroll{};
+    const bool keepScroll=(operation=="send" && !following) || operation=="mark";
+    if(keepScroll) msg(Log,EM_GETSCROLLPOS,0,(LPARAM)&scroll);
     if(completed.value("draftFailed",false)){
         draftDirty=true;
         if(closing){
@@ -515,6 +564,20 @@ void finish(){
     if(completed.contains("error")){
         if(!settings) render();
         set(Status,from(completed,"error"));
+    }else if(operation=="index"){
+        auto index=std::move(completed);
+        completed=Json::object();
+        layout();
+        set(Status,"选择消息即可定位到原对话");
+        showIndex(index);
+        return;
+    }else if(operation=="mark"){
+        const auto selected=msg(TurnList,CB_GETCURSEL);
+        for(auto& t:state.at("turns"))
+            if(t.at("id")==completed.at("turn")) t["marks"]=completed.at("marks");
+        render();
+        msg(TurnList,CB_SETCURSEL,selected);
+        set(Status,completed.at("enabled").get<bool>()?"已收藏，可在左栏「消息收藏」查看":"已取消消息收藏");
     }else if(operation=="models"){
         catalog=completed.at("models");
         if(settings){
@@ -546,6 +609,7 @@ void finish(){
         SetFocus(controls[Draft]);
     }
     completed.clear();layout();
+    if(keepScroll) msg(Log,EM_SETSCROLLPOS,0,(LPARAM)&scroll);
     if(quoted){
         SetFocus(controls[Draft]);
         msg(Draft,EM_SETSEL,GetWindowTextLengthW(controls[Draft]),-1);
@@ -601,6 +665,8 @@ INT_PTR CALLBACK contextDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
         SetWindowLongPtrW(dialog,DWLP_USER,lp);
         const auto& value=*reinterpret_cast<Json*>(lp);
         SetWindowTextW(dialog,from(state,"chat").empty()?L"此账号 · 新对话默认设置":L"仅当前对话 · 上下文设置");
+        ShowWindow(GetDlgItem(dialog,608),from(state,"chat").empty()?SW_SHOW:SW_HIDE);
+        CheckDlgButton(dialog,608,state.value("follow",true)?BST_CHECKED:BST_UNCHECKED);
         if(value.at("review").get<bool>()){
             SetDlgItemTextW(dialog,603,L"导入的提示词尚未启用。请核对全文，或清空后保存。启用后随每条消息发送。");
             SetDlgItemTextW(dialog,IDOK,L"确认并保存");
@@ -618,6 +684,7 @@ INT_PTR CALLBACK contextDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
         }
         SendDlgItemMessageW(dialog,605,CB_SETCURSEL,value.at("rounds").get<int>(),0);
         if(smoke){
+            CheckDlgButton(dialog,608,BST_UNCHECKED);
             SetDlgItemTextW(dialog,602,L"简洁\r\n回答");
             SendDlgItemMessageW(dialog,605,CB_SETCURSEL,3,0);
             PostMessageW(dialog,WM_COMMAND,IDOK,0);
@@ -627,6 +694,7 @@ INT_PTR CALLBACK contextDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     if(message!=WM_COMMAND) return FALSE;
     if(LOWORD(wp)==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
     if(LOWORD(wp)==607){
+        CheckDlgButton(dialog,608,BST_CHECKED);
         SetDlgItemTextW(dialog,602,L"");
         SendDlgItemMessageW(dialog,605,CB_SETCURSEL,20,0);
         return TRUE;
@@ -642,7 +710,8 @@ INT_PTR CALLBACK contextDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
         return TRUE;
     }
     auto& value=*reinterpret_cast<Json*>(GetWindowLongPtrW(dialog,DWLP_USER));
-    value={{"prompt",prompt},{"rounds",rounds}};
+    value={{"context",{{"prompt",prompt},{"rounds",rounds}}}};
+    if(from(state,"chat").empty()) value["follow"]=IsDlgButtonChecked(dialog,608)==BST_CHECKED;
     EndDialog(dialog,IDOK);
     return TRUE;
 }
@@ -789,6 +858,54 @@ void findMessage(int control){
     cmd["query"]=query;
     begin(cmd);
 }
+void loadIndex(bool saved,int page=0){
+    if(from(state,"owner").empty() || (!saved && state.at("turns").empty())) return;
+    begin({{"op","index"},{"owner",state.at("owner")},{"chat",state.at("chat")},{"saved",saved},{"page",page}});
+}
+INT_PTR CALLBACK indexDialog(HWND dialog,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_INITDIALOG){
+        const auto& index=*reinterpret_cast<const Json*>(lp);
+        const bool saved=index.at("saved").get<bool>();
+        const auto& items=index.at("items");
+        const int page=index.at("page").get<int>();
+        SetWindowTextW(dialog,saved?L"消息收藏 · 当前账号":L"对话目录");
+        Wide hint=items.empty()?L"暂无收藏。请在「更多…」中收藏提问或回复。":
+            (saved?L"全部文件夹 · 最近收藏在前":L"按提问定位 · 最新在前");
+        hint+=L"    第 "+std::to_wstring(page+1)+L" 页";
+        SetDlgItemTextW(dialog,741,hint.c_str());
+        for(const auto& row:items){
+            Wide label;
+            if(saved) label=(row.at("side")=="q"?L"提问 · ":L"回复 · ")+
+                previewText(row.at("title").get_ref<const Text&>(),24)+L"   ";
+            label+=wide(from(row,"preview"));
+            SendDlgItemMessageW(dialog,742,LB_ADDSTRING,0,(LPARAM)label.c_str());
+        }
+        SendDlgItemMessageW(dialog,742,LB_SETHORIZONTALEXTENT,px(2200),0);
+        if(!items.empty()) SendDlgItemMessageW(dialog,742,LB_SETCURSEL,0,0);
+        EnableWindow(GetDlgItem(dialog,743),page>0);
+        EnableWindow(GetDlgItem(dialog,744),index.at("more").get<bool>());
+        EnableWindow(GetDlgItem(dialog,IDOK),!items.empty());
+        if(smoke) PostMessageW(dialog,WM_COMMAND,items.empty()?IDCANCEL:IDOK,0);
+        return TRUE;
+    }
+    if(m!=WM_COMMAND) return FALSE;
+    int id=LOWORD(wp);
+    if(id==IDCANCEL || id==743 || id==744){EndDialog(dialog,id);return TRUE;}
+    if(id!=IDOK && !(id==742 && HIWORD(wp)==LBN_DBLCLK)) return FALSE;
+    auto i=SendDlgItemMessageW(dialog,742,LB_GETCURSEL,0,0);
+    if(i>=0) EndDialog(dialog,100+i);
+    return TRUE;
+}
+void showIndex(const Json& index){
+    auto choice=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(740),win,indexDialog,(LPARAM)&index);
+    if(choice==743 || choice==744){
+        loadIndex(index.at("saved").get<bool>(),index.at("page").get<int>()+(choice==743?-1:1));
+    }else if(choice>=100 && size_t(choice-100)<index.at("items").size()){
+        const auto& row=index.at("items")[size_t(choice-100)];
+        begin({{"op","jump"},{"owner",state.at("owner")},{"chat",row.at("chat")},
+               {"turn",row.at("turn")},{"side",row.at("side")}});
+    }
+}
 void turnMenu(){
     auto idx=msg(TurnList,CB_GETCURSEL);
     if(idx<0 || size_t(idx)>=state.at("turns").size()) return;
@@ -797,6 +914,9 @@ void turnMenu(){
     AppendMenuW(popup,MF_STRING,1,L"引用回复");
     AppendMenuW(popup,MF_STRING,2,L"引用提问");
     AppendMenuW(popup,MF_STRING,3,L"复制提问");
+    auto marks=from(turn,"marks");
+    AppendMenuW(popup,MF_STRING,5,marks.find('a')==Text::npos?L"收藏回复":L"取消收藏回复");
+    AppendMenuW(popup,MF_STRING,6,marks.find('q')==Text::npos?L"收藏提问":L"取消收藏提问");
     if(turn.contains("blocks")){
         AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
         size_t i=0;
@@ -822,10 +942,15 @@ void turnMenu(){
     }else if(choice==3 || (choice>=10 && turn.contains("blocks") && size_t(choice-10)<turn.at("blocks").size())){
         auto content=choice==3?from(turn,"q"):from(turn.at("blocks")[size_t(choice-10)],"text");
         set(Status,conversation::copy(win,wide(content))?(choice==3?"已复制提问":"已复制代码"):"无法访问剪贴板");
+    }else if(choice==5 || choice==6){
+        auto cmd=pageCommand("mark");
+        Text side=choice==5?"a":"q";
+        cmd["turn"]=turn.at("id");cmd["side"]=side;cmd["enabled"]=marks.find(side)==Text::npos;
+        begin(cmd);
     }else if(choice==4){
         auto question=previewText(turn.at("q").get_ref<const Text&>(),100);
         Wide warning=L"删除这一轮问答？\n\n"+question+
-            L"\n\n本轮所有候选版本和恢复的附件也会从本机删除。标题、草稿中的引用、其他轮次和独立分支会保留。删除后无法撤销。";
+            L"\n\n本轮收藏、所有候选版本和恢复的附件也会从本机删除。标题、草稿中的引用、其他轮次和独立分支会保留。删除后无法撤销。";
         if(!confirm(warning.c_str())) return;
         auto cmd=pageCommand("deleteTurn");
         cmd["turn"]=turn.at("id");
@@ -834,6 +959,7 @@ void turnMenu(){
 }
 void action(int id,int code){
     if(busy){
+        if(id==Follow && operation=="send"){followStream(!following);return;}
         if((id==Send && operation=="send") || ((id==Fetch || id==ModelList) && operation=="models")){stop=true;set(Status,"正在停止…");}
         return;
     }
@@ -925,6 +1051,7 @@ void action(int id,int code){
         }else set(Status,"无法朗读，请检查 Windows 语音包");
         break;
     }
+    case Bookmarks:case Outline:loadIndex(id==Bookmarks);break;
     case MoreTurn:turnMenu();break;
     case FindMessage:findMessage(id);break;
     case CloseFind:begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page},{"search",from(state,"search")}});break;
@@ -1059,9 +1186,11 @@ void action(int id,int code){
     case ChatSettings:{
         if(owner.empty()) break;
         auto value=state.at("context");
-        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(600),win,contextDialog,(LPARAM)&value)==IDOK)
-            begin({{"op","context"},{"owner",owner},{"chat",chat},{"context",value},
-                   {"before",from(state,"before")},{"search",from(state,"search")},{"page",page}});
+        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(600),win,contextDialog,(LPARAM)&value)==IDOK){
+            auto cmd=pageCommand("context");
+            cmd.update(value);
+            begin(cmd);
+        }
         break;
     }
     case NewChat:begin({{"op","view"},{"owner",owner}});break;
@@ -1107,13 +1236,15 @@ void initialize(){
     create(ActiveModel,L"COMBOBOX",L"",CBS_DROPDOWN|CBS_AUTOHSCROLL|WS_TABSTOP|WS_VSCROLL);
     button(ModelList,L"刷新");button(SwitchModel,L"切换");button(Favorite,L"收藏");
     create(TurnList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP|WS_VSCROLL);
+    button(Bookmarks,L"消息收藏");button(Outline,L"目录");button(Follow,L"暂停跟随");
     button(FindMessage,L"查找");button(CloseFind,L"回到最新");button(MoreTurn,L"更多…");
     button(Earlier,L"查看更早消息");button(Latest,L"回到最新");
     button(Attach,L"＋ 附件");button(ToolsButton,L"联网与工具");button(Dictate,L"听写");button(ReadAloud,L"朗读");button(Versions,L"版本/附件");
     button(Explain,L"");button(Polish,L"");button(Plan,L"");
     button(EditTurn,L"编辑");button(Regenerate,L"重新生成");button(CopyTurn,L"复制");button(CancelFork,L"取消");
     create(Log,MSFTEDIT_CLASS,L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,true);
-    msg(Log,EM_SETLIMITTEXT,5000000);
+    msg(Log,EM_SETLIMITTEXT,MaxLogChars);
+    if(!SetWindowSubclass(controls[Log],logEvents,1,0)) throw Error{"无法初始化阅读控件"};
     create(Draft,L"EDIT",L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN,true);
     msg(Draft,EM_SETLIMITTEXT,65536);
     button(Send,L"发送");create(Status,L"STATIC",L"",SS_NOPREFIX);
@@ -1223,7 +1354,7 @@ int launch(HINSTANCE instance,int show){
         saved=saved && from(current(),"model")=="another-model";
         action(ChatSettings,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
-        saved=saved && state.at("context").at("rounds")==3 && from(state.at("context"),"prompt")=="简洁\n回答";
+        saved=saved && !state.value("follow",true) && state.at("context").at("rounds")==3 && from(state.at("context"),"prompt")=="简洁\n回答";
         auto fixture=run(path,Json{{"op","send"},{"owner",state.at("owner")},{"text","test question"}}.dump(),
             protect,[](const Text&){},stop,[](const Request&,const Sink& sink,const std::atomic_bool&){
                 sink("data: {\"type\":\"response.output_text.delta\",\"delta\":\"**test answer**\"}\n\n"
@@ -1305,6 +1436,17 @@ int launch(HINSTANCE instance,int show){
         action(CloseFind,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && !state.contains("match") && value(Draft).find("> Earlier reply")!=Text::npos;
+        auto mark=pageCommand("mark");
+        mark["turn"]=state.at("turns")[0].at("id");mark["side"]="a";mark["enabled"]=true;
+        begin(mark);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && value(Log).find("已收藏")!=Text::npos;
+        for(int id:{Bookmarks,Outline}){
+            action(id,BN_CLICKED);
+            while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+            saved=saved && state.contains("target") && state.at("target").at("side")==(id==Bookmarks?"a":"q") &&
+                  value(Log).find("已定位")!=Text::npos && value(Draft).find("> Earlier reply")!=Text::npos;
+        }
         auto deletion=pageCommand("deleteTurn");
         deletion["turn"]=state.at("turns")[0].at("id");
         begin(deletion);
@@ -1314,6 +1456,16 @@ int launch(HINSTANCE instance,int show){
               value(Draft).find("> Earlier reply")!=Text::npos && value(Log).find("暂无消息")!=Text::npos;
         set(Log,"");
         append("中文回复","heading");
+        operation="send";busy=true;
+        msg(Log,EM_SETSEL,0,2);
+        followStream(false);
+        append("继续输出");
+        CHARRANGE selected{};
+        msg(Log,EM_EXGETSEL,0,(LPARAM)&selected);
+        saved=saved && selected.cpMin==0 && selected.cpMax==2 && value(Log)=="中文回复继续输出";
+        action(Follow,BN_CLICKED);
+        saved=saved && following;
+        busy=false;
         saved=saved && value(Log).find("中文回复")!=Text::npos;
         auto data=run(path,R"({"op":"export"})",protect,{},stop);
         DeleteFileW(db);
@@ -1336,6 +1488,8 @@ int launch(HINSTANCE instance,int show){
             continue;
         }
         if(m.message==WM_KEYDOWN && !settings && !busy && (GetKeyState(VK_CONTROL)&0x8000)){
+            if(m.wParam=='B'){action(Bookmarks,0);continue;}
+            if(m.wParam=='J'){action(Outline,0);continue;}
             if(m.wParam=='F'){action(FindMessage,0);continue;}
             if(m.wParam==VK_RETURN && m.hwnd==controls[Draft]){action(Send,0);continue;}
             if(m.wParam=='N'){action(NewChat,0);continue;}

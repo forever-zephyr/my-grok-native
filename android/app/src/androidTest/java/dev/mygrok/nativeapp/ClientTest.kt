@@ -30,6 +30,19 @@ class ClientTest {
             Assert.assertEquals("Use plain language", client.state.getJSONObject("context").getString("prompt"))
         }
         ui.onNodeWithText("保存设置").assertDoesNotExist()
+        // Drive the same Compose state as the JNI stream without opening a connection.
+        ui.runOnIdle {
+            client.busy = "send"
+            client.partial = "line\n".repeat(80)
+        }
+        ui.onNodeWithText("继续跟随").assertIsDisplayed().performClick()
+        ui.runOnIdle { client.partial += "next\n".repeat(10) }
+        ui.onNodeWithText("暂停跟随").assertIsDisplayed().performClick()
+        ui.onNodeWithText("继续跟随").assertIsDisplayed()
+        ui.runOnIdle {
+            client.partial = ""
+            client.busy = ""
+        }
         ui.onNodeWithText("grok-4.7", substring = true).performClick()
         ui.onNodeWithText("收藏").performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("取消收藏").fetchSemanticsNodes().isNotEmpty() }
