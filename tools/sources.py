@@ -59,3 +59,5 @@ unpack('curl', 'https://curl.se/download/curl-8.24.0.tar.xz',
 if '--android' in sys.argv:
     unpack('mbedtls', 'https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2',
            'bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b', 'LICENSE')
+unpack('miniz', 'https://codeload.github.com/richgel999/miniz/tar.gz/refs/tags/3.1.2',
+       '98468f8924934b723276680f85238b6c78bf1f8b49b4459cc9b7214a20e2e9fb', 'LICENSE')

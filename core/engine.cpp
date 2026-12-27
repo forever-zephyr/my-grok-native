@@ -1,160 +1,24 @@
-#include "engine.hpp"
-#include "sqlite3.h"
-#include <algorithm>
-#include <memory>
-#include <set>
+#include "internal.hpp"
 
 namespace native {
-namespace {
-void require(bool ok, const char* why = "格式无效或数据超出限制") {
-    if (!ok) throw Error{why};
-}
-
-Json parse(const Text& raw) {
-    require(raw.size() <= MaxFile + 1024 * 1024);
-    size_t nodes = 0;
-    return Json::parse(raw, [&](int depth, Json::parse_event_t, Json&) {
-        require(depth <= 14 && ++nodes <= 500000);
-        return true;
-    });
-}
-Text field(const Json& object, const char* name, size_t max, bool empty = false) {
-    const auto& value = object.at(name).get_ref<const Text&>();
-    require(value.size() <= max && value.find('\0') == Text::npos &&
-            (empty || value.find_first_not_of(" \r\n\t") != Text::npos));
-    return value;
-}
-Text trim(const Text& s) {
-    auto pos = s.find_first_not_of(" \r\n\t");
-    return pos == Text::npos ? "" : s.substr(pos, s.find_last_not_of(" \r\n\t") - pos + 1);
-}
-constexpr auto alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-struct Profile {
-    Text name, model, proxy;
-    explicit Profile(const Json& j) : name(trim(field(j,"name",96))), model(trim(field(j,"model",128))),
-                                      proxy(trim(field(j,"proxy",320,true))) {
-        require(name.find_first_of("\r\n\t") == Text::npos, "账号名称不能换行");
-        require(model.find_first_not_of(Text(alphabet)+"-_.:") == Text::npos, "请填写有效的模型 ID");
-        if (proxy.empty()) return;
-        constexpr auto help = "代理请填 http://主机:端口 或 socks5h://主机:端口，不含密码";
-        require(proxy.rfind("http://",0)==0 || proxy.rfind("socks5h://",0)==0, help);
-        auto start = proxy.find("//")+2, end = proxy.rfind(':');
-        require(end > start, help);
-        auto host = proxy.substr(start,end-start), port = proxy.substr(end+1);
-        require(host.size()<=253 && host.find_first_not_of(Text(alphabet)+".-")==Text::npos &&
-                host.front()!='.' && host.back()!='.' && host.find("..")==Text::npos, help);
-        require(!port.empty() && port.size()<=5 && port.find_first_not_of("0123456789")==Text::npos &&
-                std::stoi(port)>0 && std::stoi(port)<=65535, help);
-    }
-};
-void checkKey(const Text& key) {
-    require(!key.empty() && key.size() <= 4096 &&
-            std::all_of(key.begin(),key.end(),[](unsigned char c){return c>=33 && c<=126;}),
-            "请先为此账号填写有效的 API Key");
-}
-struct Db {
-    std::unique_ptr<sqlite3,decltype(&sqlite3_close)> db{nullptr,sqlite3_close};
-    explicit Db(const Text& path) {
-        sqlite3* raw = nullptr;
-        int rc = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE, nullptr);
-        db.reset(raw);
-        require(rc==SQLITE_OK,"无法打开本地数据库");
-        sqlite3_busy_timeout(raw,3000);
-        sqlite3_limit(raw,SQLITE_LIMIT_LENGTH,2*1024*1024);
-        exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;"
-             "CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
-             "name TEXT UNIQUE NOT NULL,model TEXT NOT NULL,proxy TEXT NOT NULL,secret BLOB);"
-             "CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
-             "owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,model TEXT NOT NULL,title TEXT NOT NULL);"
-             "CREATE INDEX IF NOT EXISTS by_owner ON chats(owner);"
-             "CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY AUTOINCREMENT,"
-             "chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,q TEXT NOT NULL,a TEXT NOT NULL);"
-             "CREATE INDEX IF NOT EXISTS by_chat ON turns(chat,id);");
-    }
-    void exec(const char* sql) {
-        require(sqlite3_exec(db.get(),sql,nullptr,nullptr,nullptr)==SQLITE_OK,"数据库操作失败，请检查存储空间");
-    }
-};
-struct Query {
-    std::unique_ptr<sqlite3_stmt,decltype(&sqlite3_finalize)> stmt{nullptr,sqlite3_finalize};
-    Query(Db& d, const char* sql, std::initializer_list<Text> args = {}) {
-        sqlite3_stmt* raw = nullptr;
-        int rc = sqlite3_prepare_v2(d.db.get(),sql,-1,&raw,nullptr);
-        stmt.reset(raw);
-        require(rc==SQLITE_OK,"无法读取数据");
-        int index = 1;
-        for (auto& a:args)
-            require(sqlite3_bind_text(raw,index++,a.data(),int(a.size()),SQLITE_TRANSIENT)==SQLITE_OK);
-    }
-    bool next() {
-        int rc = sqlite3_step(stmt.get());
-        require(rc==SQLITE_ROW || rc==SQLITE_DONE, "保存失败，请检查名称是否重复和剩余空间");
-        return rc==SQLITE_ROW;
-    }
-    Text get(int i) {
-        auto p = static_cast<const char*>(sqlite3_column_blob(stmt.get(),i));
-        return p ? Text(p,sqlite3_column_bytes(stmt.get(),i)) : "";
-    }
-    Text one() {
-        require(next(),"账号或对话不存在");
-        return get(0);
-    }
-    void blob(int i,const Text& bytes) {
-        require(!bytes.empty() && sqlite3_bind_blob(stmt.get(),i,bytes.data(),int(bytes.size()),SQLITE_TRANSIENT)==SQLITE_OK,
-                "无法保护密钥");
-    }
-};
+namespace detail {
 Text addProfile(Db& d, const Profile& p) {
     return Query(d,"INSERT INTO profiles(name,model,proxy) VALUES(?,?,?) RETURNING id",{p.name,p.model,p.proxy}).one();
 }
-Text addChat(Db& d, const Text& owner, const Text& model, const Text& title) {
-    return Query(d,"INSERT INTO chats(owner,model,title) VALUES(?,?,?) RETURNING id",{owner,model,title}).one();
-}
-void addTurn(Db& d, const Text& chat, const Text& q, const Text& a) {
-    Query(d,"INSERT INTO turns(chat,q,a) VALUES(?,?,?)",{chat,q,a}).next();
-}
-Json snapshot(Db& d, Text owner, const Text& chat, int page) {
-    Json accounts=Json::array(), chats=Json::array(), messages=Json::array();
-    Query rows(d,"SELECT id,name,model,proxy,secret IS NOT NULL FROM profiles ORDER BY rowid");
-    while(rows.next()) {
-        if(owner.empty()) owner=rows.get(0);
-        accounts.push_back({{"id",rows.get(0)},{"name",rows.get(1)},{"model",rows.get(2)},
-                            {"proxy",rows.get(3)},{"ready",rows.get(4)=="1"}});
-    }
-    if (!owner.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
-    Query list(d,"SELECT id,title,model FROM chats WHERE owner=? ORDER BY "
-                 "(SELECT max(id) FROM turns WHERE chat=chats.id) DESC LIMIT 51 OFFSET ?",{owner,std::to_string(page*50)});
-    while(list.next()) chats.push_back({{"id",list.get(0)},{"title",list.get(1)},{"model",list.get(2)}});
-    bool more=chats.size()>50;
-    if(more) chats.erase(50);
-    Text model;
-    if(!chat.empty()) {
-        model=Query(d,"SELECT model FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
-        Query history(d,"SELECT q,a FROM turns WHERE chat=? ORDER BY id DESC LIMIT 50",{chat});
-        size_t size=0;
-        while(history.next()) {
-            auto q=history.get(0), a=history.get(1);
-            size+=q.size()+a.size();
-            if(size>2*1024*1024) break;
-            messages.push_back({{"q",q},{"a",a}});
-        }
-        std::reverse(messages.begin(),messages.end());
-    }
-    return {{"accounts",accounts},{"owner",owner},{"chat",chat},{"chats",chats},{"model",model},
-            {"turns",messages},{"more",more},{"page",page}};
-}
-Json backup(Db& d) {
+Json backup(Db& d,const Text& owner,const Text& chat) {
     Json accounts=Json::array();
     size_t cost=0;
     auto bound=[&](const Json& item){
         cost+=item.dump().size()+1;
         require(cost<=MaxFile,"备份超过 16 MiB，请先精简对话");
     };
-    Query profiles(d,"SELECT id,name,model,proxy FROM profiles ORDER BY rowid");
+    Query profiles(d,"SELECT id,name,model,proxy FROM profiles WHERE (?='' OR id=?) ORDER BY rowid",{owner,owner});
     while(profiles.next()) {
         Json p={{"name",profiles.get(1)},{"model",profiles.get(2)},{"proxy",profiles.get(3)},{"chats",Json::array()}};
+        auto favorites=favoriteModels(d,profiles.get(0));
+        if(!favorites.empty()) p["favorites"]=std::move(favorites);
         bound(p);
-        Query chats(d,"SELECT id,title,model FROM chats WHERE owner=? ORDER BY rowid",{profiles.get(0)});
+        Query chats(d,"SELECT id,title,model FROM chats WHERE owner=? AND (?='' OR id=?) ORDER BY rowid",{profiles.get(0),chat,chat});
         while(chats.next()){
             Json chat={{"title",chats.get(1)},{"model",chats.get(2)},{"turns",Json::array()}};
             bound(chat);
@@ -166,8 +30,10 @@ Json backup(Db& d) {
             }
             p["chats"].push_back(std::move(chat));
         }
+        require(chat.empty() || !p["chats"].empty(),"当前账号下没有此对话");
         accounts.push_back(std::move(p));
     }
+    require(!accounts.empty(),"没有可导出的账号");
     require(accounts.size()<=256,"最多备份 256 个账号");
     Json result={{"format","my-grok-native"},{"version",1},{"accounts",std::move(accounts)}};
     require(result.dump().size()<=MaxFile,"备份超过 16 MiB");
@@ -185,7 +51,7 @@ Text restore(Db& d,const Json& file) {
     require(!profiles.empty(),"备份里没有账号");
     require(profiles.size()<=256,"单次最多导入 256 个账号");
     for(auto& p:profiles) {
-        require(p.size()==4);
+        require(p.size()==(p.contains("favorites")?5:4));
         Profile profile(p);
         auto original=profile.name;
         int suffix=1;
@@ -199,6 +65,12 @@ Text restore(Db& d,const Json& file) {
         }
         auto id=addProfile(d,profile);
         if(first.empty()) first=id;
+        if(p.contains("favorites")) {
+            auto& list=array(p,"favorites");
+            require(list.size()<=256);
+            for(auto& m:list)
+                Query(d,"INSERT INTO favorites(owner,model) VALUES(?,?)",{id,modelId({{"model",m}})}).next();
+        }
         for(auto& c:array(p,"chats")){
             require(c.size()==3);
             auto model=field(c,"model",128);
@@ -267,6 +139,7 @@ Text titleFor(const Text& q) {
 }
 }
 
+using namespace detail;
 Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& emit,
          const std::atomic_bool& cancel,const Transport& send) {
     try {
@@ -275,18 +148,20 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         Json j;
         if(command.rfind("IMPORT\n",0)==0) {
             require(command.size()<=MaxFile+7);
-            j={{"op","import"},{"backup",parse(command.substr(7))}};
+            const auto bytes=command.substr(7);
+            j={{"op","import"},{"backup",bytes.rfind("PK",0)==0?legacyBackup(bytes):parse(bytes)}};
         } else j=parse(command);
         Text op=field(j,"op",16), owner=j.value("owner",""), chat=j.value("chat","");
         int page=j.value("page",0);
         require(page>=0 && page<=100000 && owner.size()<=32 && chat.size()<=32);
         if(op=="export") {
             d.exec("BEGIN");
-            auto file=backup(d);
+            require(chat.empty() || !owner.empty());
+            auto file=backup(d,owner,chat);
             d.exec("COMMIT");
             return {{"backup",std::move(file)}};
         }
-        if(op=="view") return snapshot(d,owner,chat,page);
+        if(op=="view") return snapshot(d,owner,chat,page,j.value("search",""));
         if(op=="send" || op=="models") {
             Request req;
             Text model;
@@ -315,10 +190,15 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 return {{"models",ids}};
             }
             auto q=field(j,"text",65536);
+            Text anchor=j.value("fork","");
+            require(anchor.empty() || (!chat.empty() && anchor.size()<=20 &&
+                    anchor.find_first_not_of("0123456789")==Text::npos),"分支位置无效");
             Json input=Json::array();
             if(!chat.empty()) {
                 model=Query(d,"SELECT model FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
-                Query history(d,"SELECT q,a FROM turns WHERE chat=? ORDER BY id DESC LIMIT 20",{chat});
+                if(!anchor.empty()) Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,anchor}).one();
+                Query history(d,"SELECT q,a FROM turns WHERE chat=? AND (?='' OR id<?) ORDER BY id DESC LIMIT 20",
+                              {chat,anchor,anchor});
                 size_t total=0;
                 while(history.next()){
                     auto user=history.get(0), reply=history.get(1);
@@ -338,6 +218,18 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             require(stream.done && !trim(stream.answer).empty(),"响应不完整，未写入历史");
             d.exec("BEGIN IMMEDIATE");
             if(chat.empty()) chat=addChat(d,owner,model,titleFor(q));
+            else {
+                // Re-check after the network call. Never resurrect a deleted conversation.
+                require(Query(d,"SELECT model FROM chats WHERE id=? AND owner=?",{chat,owner}).one()==model,
+                        "对话模型已变更，请重新打开");
+                if(!anchor.empty()){
+                    Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,anchor}).one();
+                    auto branch=addChat(d,owner,model,"分支 · "+titleFor(q));
+                    Query(d,"INSERT INTO turns(chat,q,a) SELECT ?,q,a FROM turns WHERE chat=? AND id<? ORDER BY id",
+                          {branch,chat,anchor}).next();
+                    chat=branch;
+                }
+            }
             addTurn(d,chat,q,stream.answer);
         } else {
             d.exec("BEGIN IMMEDIATE");
@@ -380,6 +272,21 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             } else if(op=="import") {
                 require(j.at("backup").dump().size()<=MaxFile);
                 owner=restore(d,j.at("backup")); chat.clear();
+            } else if(op=="rename") {
+                auto title=trim(field(j,"title",256));
+                require(title.find_first_of("\r\n\t")==Text::npos,"标题不能换行");
+                Query(d,"UPDATE chats SET title=? WHERE owner=? AND id=? RETURNING id",{title,owner,chat}).one();
+            } else if(op=="switchModel") {
+                auto m=modelId(j);
+                if(chat.empty()) Query(d,"UPDATE profiles SET model=? WHERE id=? RETURNING id",{m,owner}).one();
+                else Query(d,"UPDATE chats SET model=? WHERE owner=? AND id=? RETURNING id",{m,owner,chat}).one();
+            } else if(op=="favorite") {
+                auto m=modelId(j);
+                Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
+                if(j.at("enabled").get<bool>()) {
+                    Query(d,"INSERT OR IGNORE INTO favorites(owner,model) VALUES(?,?)",{owner,m}).next();
+                    require(favoriteModels(d,owner).size()<=256,"每个账号最多收藏 256 个模型");
+                } else Query(d,"DELETE FROM favorites WHERE owner=? AND model=?",{owner,m}).next();
             } else if(op=="logout") {
                 Query(d,"UPDATE profiles SET secret=NULL WHERE id=? RETURNING id",{owner}).one();
                 chat.clear();

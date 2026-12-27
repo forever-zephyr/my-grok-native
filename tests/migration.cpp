@@ -1,0 +1,54 @@
+#include "internal.hpp"
+#include <miniz.h>
+#include <cstdio>
+#include <iostream>
+#include <stdexcept>
+using namespace native;
+using namespace native::detail;
+#define CHECK(x) do{if(!(x)) throw std::runtime_error("failed on line "+std::to_string(__LINE__));}while(false)
+
+Text fixture(){
+    Db db(":memory:");
+    db.exec("CREATE TABLE ConversationEntity(id TEXT PRIMARY KEY,title TEXT,update_at INTEGER);"
+            "CREATE TABLE message_node(conversation_id TEXT,node_index INTEGER,messages TEXT,select_index INTEGER);"
+            "INSERT INTO ConversationEntity VALUES('a','旧版测试',1);");
+    auto message=[](Text role,Text text){
+        return Json{{"role",role},{"parts",Json::array({{{"type","text"},{"text",text}}})}};
+    };
+    auto insert=[&](int i,Json list,int selected){
+        Query(db,"INSERT INTO message_node VALUES('a',?,?,?)",{std::to_string(i),list.dump(),std::to_string(selected)}).next();
+    };
+    insert(0,Json::array({message("user","我的提问")}),0);
+    insert(1,Json::array({message("assistant","ignored"),message("assistant","选中的回复")}),1);
+    sqlite3_int64 n=0;
+    auto data=sqlite3_serialize(db.db.get(),"main",&n,0);
+    mz_zip_archive zip{};
+    CHECK(data && mz_zip_writer_init_heap(&zip,0,0));
+    CHECK(mz_zip_writer_add_mem(&zip,"rikka_hub.db",data,size_t(n),6));
+    sqlite3_free(data);
+    CHECK(mz_zip_writer_add_mem(&zip,"settings.json","ignored",7,0));
+    void* mem=nullptr;
+    size_t len=0;
+    CHECK(mz_zip_writer_finalize_heap_archive(&zip,&mem,&len));
+    mz_zip_writer_end(&zip);
+    Text out(static_cast<char*>(mem),len);
+    mz_free(mem);
+    return out;
+}
+int main(){
+    const char* path="migration.db";
+    std::remove(path);
+    std::atomic_bool cancelled{false};
+    auto db=[&](const Text& cmd){
+        return run(path,cmd,{}, {},cancelled);
+    };
+    auto result=db("IMPORT\n"+fixture());
+    CHECK(!result.contains("error"));
+    CHECK(result.at("accounts").size()==1 && !result["accounts"][0].at("ready").get<bool>());
+    auto saved=db(R"({"op":"export"})").dump();
+    CHECK(saved.find("ignored")==Text::npos && saved.find("选中的回复")!=Text::npos);
+    CHECK(db("IMPORT\nPKbroken").contains("error"));
+    CHECK(db(R"({"op":"export"})").dump()==saved);
+    std::remove(path);
+    std::cout<<"Legacy ZIP import, selected branch and rollback passed\n";
+}

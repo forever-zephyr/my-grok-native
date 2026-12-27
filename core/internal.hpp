@@ -1,0 +1,122 @@
+#pragma once
+#include "engine.hpp"
+#include "sqlite3.h"
+#include <algorithm>
+#include <memory>
+#include <set>
+
+namespace native {
+namespace detail {
+inline void require(bool ok, const char* why = "格式无效或数据超出限制") {
+    if (!ok) throw Error{why};
+}
+
+inline Json parse(const Text& raw) {
+    require(raw.size() <= MaxFile + 1024 * 1024);
+    size_t nodes = 0;
+    return Json::parse(raw, [&](int depth, Json::parse_event_t, Json&) {
+        require(depth <= 14 && ++nodes <= 500000);
+        return true;
+    });
+}
+inline Text field(const Json& object, const char* name, size_t max, bool empty = false) {
+    const auto& value = object.at(name).get_ref<const Text&>();
+    require(value.size() <= max && value.find('\0') == Text::npos &&
+            (empty || value.find_first_not_of(" \r\n\t") != Text::npos));
+    return value;
+}
+inline Text trim(const Text& s) {
+    auto pos = s.find_first_not_of(" \r\n\t");
+    return pos == Text::npos ? "" : s.substr(pos, s.find_last_not_of(" \r\n\t") - pos + 1);
+}
+constexpr auto alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+struct Profile {
+    Text name, model, proxy;
+    explicit Profile(const Json& j) : name(trim(field(j,"name",96))), model(trim(field(j,"model",128))),
+                                      proxy(trim(field(j,"proxy",320,true))) {
+        require(name.find_first_of("\r\n\t") == Text::npos, "账号名称不能换行");
+        require(model.find_first_not_of(Text(alphabet)+"-_.:") == Text::npos, "请填写有效的模型 ID");
+        if (proxy.empty()) return;
+        constexpr auto help = "代理请填 http://主机:端口 或 socks5h://主机:端口，不含密码";
+        require(proxy.rfind("http://",0)==0 || proxy.rfind("socks5h://",0)==0, help);
+        auto start = proxy.find("//")+2, end = proxy.rfind(':');
+        require(end > start, help);
+        auto host = proxy.substr(start,end-start), port = proxy.substr(end+1);
+        require(host.size()<=253 && host.find_first_not_of(Text(alphabet)+".-")==Text::npos &&
+                host.front()!='.' && host.back()!='.' && host.find("..")==Text::npos, help);
+        require(!port.empty() && port.size()<=5 && port.find_first_not_of("0123456789")==Text::npos &&
+                std::stoi(port)>0 && std::stoi(port)<=65535, help);
+    }
+};
+inline void checkKey(const Text& key) {
+    require(!key.empty() && key.size() <= 4096 &&
+            std::all_of(key.begin(),key.end(),[](unsigned char c){return c>=33 && c<=126;}),
+            "请先为此账号填写有效的 API Key");
+}
+struct Db {
+    std::unique_ptr<sqlite3,decltype(&sqlite3_close)> db{nullptr,sqlite3_close};
+    explicit Db(const Text& path) {
+        sqlite3* raw = nullptr;
+        int rc = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE, nullptr);
+        db.reset(raw);
+        require(rc==SQLITE_OK,"无法打开本地数据库");
+        sqlite3_busy_timeout(raw,3000);
+        sqlite3_limit(raw,SQLITE_LIMIT_LENGTH,2*1024*1024);
+        exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;"
+             "CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
+             "name TEXT UNIQUE NOT NULL,model TEXT NOT NULL,proxy TEXT NOT NULL,secret BLOB);"
+             "CREATE TABLE IF NOT EXISTS favorites(owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,"
+             "model TEXT NOT NULL, PRIMARY KEY(owner,model));"
+             "CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
+             "owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,model TEXT NOT NULL,title TEXT NOT NULL);"
+             "CREATE INDEX IF NOT EXISTS by_owner ON chats(owner);"
+             "CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+             "chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,q TEXT NOT NULL,a TEXT NOT NULL);"
+             "CREATE INDEX IF NOT EXISTS by_chat ON turns(chat,id);");
+    }
+    void exec(const char* sql) {
+        require(sqlite3_exec(db.get(),sql,nullptr,nullptr,nullptr)==SQLITE_OK,"数据库操作失败，请检查存储空间");
+    }
+};
+struct Query {
+    std::unique_ptr<sqlite3_stmt,decltype(&sqlite3_finalize)> stmt{nullptr,sqlite3_finalize};
+    Query(Db& d, const char* sql, std::initializer_list<Text> args = {}) {
+        sqlite3_stmt* raw = nullptr;
+        int rc = sqlite3_prepare_v2(d.db.get(),sql,-1,&raw,nullptr);
+        stmt.reset(raw);
+        require(rc==SQLITE_OK,"无法读取数据");
+        int index = 1;
+        for (auto& a:args)
+            require(sqlite3_bind_text(raw,index++,a.data(),int(a.size()),SQLITE_TRANSIENT)==SQLITE_OK);
+    }
+    bool next() {
+        int rc = sqlite3_step(stmt.get());
+        require(rc==SQLITE_ROW || rc==SQLITE_DONE, "保存失败，请检查名称是否重复和剩余空间");
+        return rc==SQLITE_ROW;
+    }
+    Text get(int i) {
+        auto p = static_cast<const char*>(sqlite3_column_blob(stmt.get(),i));
+        return p ? Text(p,sqlite3_column_bytes(stmt.get(),i)) : "";
+    }
+    Text one() {
+        require(next(),"账号或对话不存在");
+        return get(0);
+    }
+    void blob(int i,const Text& bytes) {
+        require(!bytes.empty() && sqlite3_bind_blob(stmt.get(),i,bytes.data(),int(bytes.size()),SQLITE_TRANSIENT)==SQLITE_OK,
+                "无法保护密钥");
+    }
+};
+
+inline Text modelId(const Json& j) {
+    auto id=trim(field(j,"model",128));
+    require(id.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos,"模型 ID 无效");
+    return id;
+}
+Text addChat(Db&,const Text&,const Text&,const Text&);
+void addTurn(Db&,const Text&,const Text&,const Text&);
+Json snapshot(Db&,Text,const Text&,int,const Text& search="");
+Json favoriteModels(Db&,const Text&);
+Json legacyBackup(const Text&);
+}
+}
