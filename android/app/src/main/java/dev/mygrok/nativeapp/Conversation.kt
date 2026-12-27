@@ -1,0 +1,99 @@
+package dev.mygrok.nativeapp
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONObject
+
+@Composable private fun Response(turn: JSONObject) {
+    val colors = MaterialTheme.colorScheme
+    val text = remember(turn, colors) {
+        buildAnnotatedString {
+            val parts = turn.optJSONArray("spans")
+            if (parts == null) append(turn.getString("a"))
+            else for (i in 0 until parts.length()) {
+                val part = parts.getJSONArray(i)
+                val style = when (part.getString(0)) {
+                    "heading" -> SpanStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    "bold" -> SpanStyle(fontWeight = FontWeight.Bold)
+                    "quote", "label" -> SpanStyle(color = colors.primary)
+                    "keyword" -> SpanStyle(color = colors.tertiary, fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold, background = colors.surfaceContainerHigh)
+                    "code" -> SpanStyle(fontFamily = FontFamily.Monospace, background = colors.surfaceContainerHigh)
+                    else -> SpanStyle()
+                }
+                withStyle(style) { append(part.getString(1)) }
+            }
+        }
+    }
+    SelectionContainer { Text(text) }
+}
+
+@Composable internal fun ConversationTurn(vm: Client, turn: JSONObject) {
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Surface(Modifier.align(Alignment.End).fillMaxWidth(.88f), shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.primaryContainer) {
+            SelectionContainer { Text(turn.getString("q"), Modifier.padding(16.dp)) }
+        }
+        Response(turn)
+        val available = vm.busy.isEmpty() && vm.current?.optBoolean("ready") == true
+        Row {
+            TextButton({
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Grok", turn.getString("a")))
+            }) { Text("复制") }
+            TextButton({ vm.branch(turn, false) }, enabled = available) { Text("编辑提问") }
+            TextButton({ vm.branch(turn, true) }, enabled = available) { Text("重新生成") }
+        }
+    }
+}
+
+@Composable internal fun ChooseModel(vm: Client) {
+    val selected = vm.state.optString("model").ifEmpty { vm.current?.getString("model").orEmpty() }
+    var query by remember { mutableStateOf("") }
+    val favorites = vm.state.getJSONArray("favorites")
+    val stars = List(favorites.length()) { favorites.getString(it) }
+    val choices = (stars + selected + vm.models).distinct().filter { it.contains(query.trim(), true) }
+    val idle = vm.busy.isEmpty()
+    fun update(id: String) {
+        vm.execute(command("switchModel", vm.owner, vm.chat).put("model", id))
+    }
+    Text(if (vm.chat.isEmpty()) "新对话默认模型" else "切换当前对话模型", style = MaterialTheme.typography.headlineSmall)
+    Text("当前模型 · $selected", style = MaterialTheme.typography.labelLarge)
+    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+        label = { Text("搜索或输入模型 ID") })
+    Row {
+        if (vm.busy == "models") TextButton(vm::cancel) { Text("停止加载") }
+        else TextButton({ vm.execute(command("models", vm.owner)) },
+            enabled = idle && vm.current?.optBoolean("ready") == true) { Text("刷新可用模型") }
+        if (query.isNotBlank()) TextButton({ update(query.trim()) }, enabled = idle) { Text("使用输入的 ID") }
+    }
+    if (choices.isEmpty()) Text("没有匹配的模型，可直接填写完整 ID")
+    choices.take(100).forEach { id ->
+        Surface(onClick = { update(id) }, enabled = idle, shape = RoundedCornerShape(18.dp),
+            color = if (selected == id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(id, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                TextButton({
+                    vm.execute(command("favorite", vm.owner, vm.chat).put("model",id).put("enabled",id !in stars))
+                }, enabled = idle) { Text(if (id in stars) "取消收藏" else "收藏") }
+            }
+        }
+    }
+    if (choices.size > 100) Text("已显示前 100 项，请输入关键词缩小范围")
+}

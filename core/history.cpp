@@ -41,6 +41,8 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search) 
             size+=q.size()+a.size();
             if(size>2*1024*1024) break;
             messages.push_back({{"q",q},{"a",a},{"id",history.get(2)}});
+            auto spans=richText(a);
+            if(!spans.empty()) messages.back()["spans"]=std::move(spans);
         }
         std::reverse(messages.begin(),messages.end());
     }

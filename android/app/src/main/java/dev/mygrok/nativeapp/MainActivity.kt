@@ -35,7 +35,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 private fun JSONArray.rows() = List(length()) { getJSONObject(it) }
-private fun command(op: String, owner: String = "", chat: String = "") =
+internal fun command(op: String, owner: String = "", chat: String = "") =
     JSONObject().put("op", op).put("owner", owner).put("chat", chat)
 
 class Client(app: Application) : AndroidViewModel(app) {
@@ -54,6 +54,28 @@ class Client(app: Application) : AndroidViewModel(app) {
     val chat get() = state.optString("chat")
     val accounts get() = state.optJSONArray("accounts")?.rows().orEmpty()
     val current get() = accounts.find { it.getString("id") == owner }
+    var fork by mutableStateOf("")
+    private var previousDraft = ""
+    var exportScope = "all"
+    fun branch(turn: JSONObject, regenerate: Boolean) {
+        if (fork.isEmpty()) previousDraft = draft
+        fork = turn.getString("id")
+        draft = turn.getString("q")
+        if (regenerate) send()
+    }
+    fun cancelFork() {
+        fork = ""
+        draft = previousDraft
+        previousDraft = ""
+    }
+    fun send() = execute(command("send",owner,chat).put("text",draft).put("fork",fork))
+    fun history(query: String, page: Int = 0) = execute(command("view", owner, chat)
+        .put("history", true).put("search",query).put("page",page))
+    fun exportCommand() = when (exportScope) {
+        "account" -> command("export",owner)
+        "chat" -> command("export",owner,chat)
+        else -> command("export")
+    }
     private val stream = StringBuilder()
     private var last = 0L
     private var generation = 0
@@ -122,9 +144,18 @@ class Client(app: Application) : AndroidViewModel(app) {
                     }
                     op == "export" -> { panel = ""; error = "已导出，文件不含 API Key" }
                     else -> {
-                        if (op == "send" || owner != result.optString("owner") || chat != result.optString("chat")) draft = ""
+                        if (owner != result.optString("owner")) models = emptyList()
+                        if (op == "send" || owner != result.optString("owner") || chat != result.optString("chat")) {
+                            fork = ""
+                            previousDraft = ""
+                            draft = ""
+                        }
                         state = result
-                        panel = if (op == "view" && (cmd.optBoolean("history") || cmd.optInt("page") != 0)) "history" else ""
+                        panel = when {
+                            op == "favorite" -> "models"
+                            op == "view" && cmd.optBoolean("history") -> "history"
+                            else -> ""
+                        }
                         if (op == "import") error = "已追加导入。请核对代理并补填 API Key"
                     }
                 }
@@ -158,7 +189,7 @@ class MainActivity : ComponentActivity() {
     val active = vm.current
     val idle = vm.busy.isEmpty()
     val export = rememberLauncherForActivityResult(CreateDocument("application/json")) {
-        if (it != null) vm.execute(command("export"), it)
+        if (it != null) vm.execute(vm.exportCommand(), it)
     }
     val restore = rememberLauncherForActivityResult(OpenDocument()) {
         if (it != null) vm.execute(command("import"), it)
@@ -181,8 +212,15 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp)) {
             if (active != null) {
                 val model = vm.state.optString("model").ifBlank { active.getString("model") }
-                Text(model + if (active.getString("proxy").isBlank()) "  ·  直连" else "  ·  独立代理",
-                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({vm.panel="models"}, enabled=idle, modifier=Modifier.weight(1f)) {
+                        Text(model + if (active.getString("proxy").isBlank()) "  ·  直连 ▾" else "  ·  独立代理 ▾",
+                            maxLines=1, overflow=TextOverflow.Ellipsis)
+                    }
+                    if(vm.chat.isNotEmpty()) TextButton({vm.panel="title"},enabled=idle) {
+                        Text("对话设置")
+                    }
+                }
             }
             if (turns.isEmpty() && !sending) {
                 Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
@@ -192,21 +230,25 @@ class MainActivity : ComponentActivity() {
                         Text("使用个人 Grok API Key，按 API 单独计费。可为每个账号设置不同代理。")
                         Spacer(Modifier.height(16.dp))
                         Button({vm.edit(active)}, enabled = idle) { Text(if (active == null) "添加账号" else "补填 API Key") }
-                        if (active == null) TextButton({restore.launch(arrayOf("application/json","text/*"))}, enabled = idle) { Text("导入备份") }
+                        if (active == null) TextButton({restore.launch(arrayOf("application/json","application/zip","application/x-zip-compressed","application/octet-stream"))}, enabled = idle) { Text("导入备份") }
                     } else Text("对话会绑定当前账号与模型。")
                 }
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    items(turns) { Turn(it.getString("q"), it.getString("a")) }
+                    items(turns, key = { it.getString("id") }) { ConversationTurn(vm, it) }
                     if (sending) item { Turn(vm.draft, vm.partial.ifEmpty { "正在连接…" }) }
                 }
+            }
+            if(vm.fork.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("将创建新分支，原对话保留", Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
+                TextButton(vm::cancelFork,enabled=idle){Text("取消分支")}
             }
             Row(Modifier.padding(vertical = 10.dp),verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(vm.draft,{vm.draft=it},Modifier.weight(1f),enabled=idle,
                     placeholder={Text("输入消息")},maxLines=6,shape=RoundedCornerShape(22.dp))
                 Spacer(Modifier.width(8.dp))
                 if (sending) FilledTonalButton(vm::cancel) { Text("停止") }
-                else Button({vm.execute(command("send",vm.owner,vm.chat).put("text",vm.draft))},
+                else Button(vm::send,
                     enabled=idle && active?.optBoolean("ready")==true && vm.draft.isNotBlank()) { Text("发送") }
             }
         }
@@ -216,6 +258,16 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp).imePadding(),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 when(vm.panel) {
+                    "models" -> ChooseModel(vm)
+                    "title" -> {
+                        var title by remember { mutableStateOf(vm.state.getString("title")) }
+                        Text("对话设置", style=MaterialTheme.typography.headlineSmall)
+                        OutlinedTextField(title,{title=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("对话标题")})
+                        Button({vm.execute(command("rename",vm.owner,vm.chat).put("title",title))},
+                            enabled=idle && title.isNotBlank()) { Text("保存标题") }
+                        Text("导出文件含明文对话与代理地址，不含密钥。",style=MaterialTheme.typography.bodySmall)
+                        TextButton({vm.exportScope="chat";export.launch("conversation.json")},enabled=idle){Text("只导出当前对话")}
+                    }
                     "accounts" -> {
                         Text("账号与备份",style=MaterialTheme.typography.headlineSmall)
                         vm.accounts.forEach { p ->
@@ -223,24 +275,33 @@ class MainActivity : ComponentActivity() {
                                 {vm.view(p.getString("id"))},"编辑",{vm.edit(p)},idle)
                         }
                         Button({vm.edit(null)},enabled=idle) { Text("添加账号") }
+                        Text("支持 Native JSON 和旧版 My Grok ZIP。ZIP 仅导入当前分支的文本问答。",style=MaterialTheme.typography.bodySmall)
                         Text("备份包含明文对话及代理地址，不含密钥。导入会追加账号，重名自动编号。",style=MaterialTheme.typography.bodySmall)
                         Row {
-                            TextButton({restore.launch(arrayOf("application/json","text/*"))},enabled=idle){Text("导入备份")}
-                            TextButton({export.launch("my-grok.json")},enabled=idle && active!=null){Text("导出全部")}
+                            TextButton({restore.launch(arrayOf("application/json","application/zip","application/x-zip-compressed","application/octet-stream"))},enabled=idle){Text("导入备份")}
+                            TextButton({vm.exportScope="account";export.launch("account.json")},enabled=idle && active!=null){Text("导出此账号")}
+                            TextButton({vm.exportScope="all";export.launch("my-grok.json")},enabled=idle && active!=null){Text("导出全部")}
                         }
                     }
                     "history" -> {
+                        var search by remember(vm.owner) { mutableStateOf(vm.state.optString("search")) }
                         Text("对话历史",style=MaterialTheme.typography.headlineSmall)
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            OutlinedTextField(search,{search=it},Modifier.weight(1f),singleLine=true,label={Text("搜索标题或正文")})
+                            TextButton({vm.history(search)},enabled=idle){Text("搜索")}
+                            if(search.isNotEmpty() || vm.state.optString("search").isNotEmpty())
+                                TextButton({search="";vm.history("")},enabled=idle){Text("清除")}
+                        }
                         val rows=vm.state.getJSONArray("chats").rows()
-                        if(rows.isEmpty()) Text("此账号暂无对话")
+                        if(rows.isEmpty()) Text(if(vm.state.optString("search").isEmpty()) "此账号暂无对话" else "没有匹配的对话")
                         rows.forEach { c ->
                             Entry(c.getString("title"),c.getString("model"),{vm.view(vm.owner,c.getString("id"))},
                                 "删除",{vm.editing=c;vm.panel="deleteChat"},idle)
                         }
                         val page=vm.state.optInt("page")
                         Row {
-                            if(page>0) TextButton({vm.execute(command("view",vm.owner,vm.chat).put("page",page-1).put("history",true))},enabled=idle){Text("上一页")}
-                            if(vm.state.optBoolean("more")) TextButton({vm.view(vm.owner,vm.chat,page+1)},enabled=idle){Text("下一页")}
+                            if(page>0) TextButton({vm.history(vm.state.optString("search"),page-1)},enabled=idle){Text("上一页")}
+                            if(vm.state.optBoolean("more")) TextButton({vm.history(vm.state.optString("search"),page+1)},enabled=idle){Text("下一页")}
                         }
                     }
                     "edit" -> Editor(vm, idle)

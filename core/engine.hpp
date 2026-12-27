@@ -17,6 +17,7 @@ using Transport = std::function<void(const Request&, const Sink&, const std::ato
 struct Error { Text message; };
 void https(const Request&, const Sink&, const std::atomic_bool&);
 constexpr size_t MaxFile = 16 * 1024 * 1024;
+Json richText(const Text& raw);
 
 // Call serially on a worker. Only the cancel flag crosses threads.
 Json run(const Text& dbPath, const Text& command, const Vault& vault,

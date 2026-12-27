@@ -17,6 +17,12 @@ class ClientTest {
         ui.onNodeWithText("API Key").performTextInput("test-fixture")
         ui.onNodeWithText("保存账号").performScrollTo().performClick()
         ui.waitUntil(15000) {ui.onAllNodesWithText("Testing").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("grok-4.7", substring = true).performClick()
+        ui.onNodeWithText("收藏").performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithText("取消收藏").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("搜索或输入模型 ID").performTextInput("model-new")
+        ui.onNodeWithText("使用输入的 ID").performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithText("model-new  ·  直连 ▾").fetchSemanticsNodes().isNotEmpty() }
         val b = Bridge {}
         val id = "local".encodeToByteArray()
         val raw = "test-fixture".encodeToByteArray()
@@ -26,6 +32,9 @@ class ClientTest {
         val export = b.invoke(path, """{"op":"export"}""".encodeToByteArray())!!.decodeToString()
         Assert.assertFalse(export.contains("test-fixture"))
         val file = JSONObject(export).getJSONObject("backup")
+        val profile = file.getJSONArray("accounts").getJSONObject(0)
+        Assert.assertEquals("grok-4.7", profile.getJSONArray("favorites").getString(0))
+        Assert.assertEquals("model-new", profile.getString("model"))
         val restore = b.invoke(path, ("IMPORT\n" + file.toString()).encodeToByteArray())!!
         val profiles = JSONObject(restore.decodeToString()).getJSONArray("accounts")
         Assert.assertEquals(2, profiles.length())

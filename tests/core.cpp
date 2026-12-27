@@ -6,6 +6,9 @@ using namespace native;
 #define CHECK(x) do {if(!(x)) throw std::runtime_error("failed at line " + std::to_string(__LINE__));} while(false)
 
 int main() {
+    auto style=richText("# 标题\n**重点** 和 `inline`\n```cpp\nint n=1;\n```");
+    CHECK(style[0][0]=="heading" && style.dump().find("keyword")!=Text::npos);
+    CHECK(richText("普通回答").empty());
     const char* db="test.db";
     std::remove(db);
     std::atomic_bool stop{false};
