@@ -1,0 +1,14 @@
+.tools/
+.idea/
+.gradle/
+.kotlin/
+.cxx/
+build/
+out/
+deps/
+local.properties
+*.db*
+*.keystore
+*.jks
+*.pem
+.env*
