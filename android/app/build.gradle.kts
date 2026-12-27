@@ -78,6 +78,10 @@ tasks.register("runtimeInventory") {
                 }
             }
             val hash = checksum.digest().joinToString("") { "%02x".format(it) }
+            // Keep the exact resolved artifact available for CI's compatibility archive inspection.
+            val archive = destination.get().asFile.parentFile.resolve("runtime/$hash")
+            archive.parentFile.mkdirs()
+            artifact.file.copyTo(archive, overwrite = true)
             listOf(id.group,id.name,id.version,artifact.file.name,hash).joinToString("\t")
         }.distinct().sorted()
         check(lines.isNotEmpty())
