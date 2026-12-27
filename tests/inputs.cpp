@@ -10,7 +10,8 @@ int main(){
     std::remove(db);
     std::atomic_bool stop{false};
     int uploads=0,deletes=0,requests=0;
-    bool fail=false,failDelete=false,cancel=false;
+    bool fail=false,failDelete=false,cancel=false,expired=false;
+    Text deleteBody;
     Json sent;
     Vault vault=[](bool,const Text&,const Text& bytes){return bytes;};
     Transport fake=[&](const Request& req,const Sink& write,const std::atomic_bool& flag){
@@ -18,17 +19,19 @@ int main(){
         if(req.file){
             CHECK(req.filename=="document3.pdf" && req.mime=="application/pdf" && *req.file=="%PDF-sample");
             ++uploads;
-            write(R"({"id":"file_sample","expires_at":1800000000})");
+            write(expired?R"({"id":"file_sample","created_at":1799996400,"expires_at":null})":
+                          R"({"id":"file_sample","created_at":1799996400,"expires_at":1800000000})");
         }else if(!req.removeId.empty()){
             CHECK(req.removeId=="file_sample" && !flag); ++deletes;
             if(failDelete) throw Error{"delete failed"};
+            write(deleteBody);
         }else{
             ++requests;
             sent=Json::parse(req.body);
             if(fail) throw Error{"offline"};
             if(cancel) stop=true;
             write("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Summary\"}\n\n");
-            write(R"(data: {"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15,"num_server_side_tools_used":1},"output":[{"content":[{"annotations":[{"type":"url_citation","url":"https://example.org/test","title":"Reference"},{"type":"url_citation","url":"file:///ignored"}]}]}]}})");
+            write(R"(data: {"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15,"num_server_side_tools_used":1},"output":[{"content":[{"annotations":[{"type":"url_citation","url":"https://example.org/test","title":"Reference"},{"type":"url_citation","url":"file:///ignored"},{"type":"url_citation","url":null},{"type":null},{"type":"url_citation","url":"https://example.org/other","title":null}]}]}]}})");
         }
     };
     auto execute=[&](Json cmd,std::vector<Text> files={}){
@@ -46,7 +49,7 @@ int main(){
     CHECK(parts[0]["type"]=="input_text" && parts[1]["image_url"].get<Text>().find("data:image/png;base64,")==0);
     CHECK(parts[2]["file_id"]=="file_sample" && parts[3]["text"]=="help");
     auto info=result.at("turns")[0]["info"];
-    CHECK(info["usage"]["total_tokens"]==15 && info["sources"].size()==1 && info["files"].size()==3);
+    CHECK(info["usage"]["total_tokens"]==15 && info["sources"].size()==2 && info["sources"][1]["title"]=="" && info["files"].size()==3);
     Json file=execute({{"op","export"}}).at("backup");
     CHECK(file.dump().find("confidential-body")==Text::npos && file.dump().find("file_sample")==Text::npos);
     auto imported=execute({{"op","import"},{"backup",file}});
@@ -63,6 +66,15 @@ int main(){
     CHECK(execute(q,files).contains("error") && deletes==3);
     cancel=false;stop=false;failDelete=true;
     CHECK(execute(q,files).contains("warning") && deletes==4);
+    failDelete=false;
+    deleteBody=R"({"deleted":false})";
+    CHECK(execute(q,files).contains("warning") && deletes==5);
+    deleteBody=R"({"deleted":true,"id":"file_sample"})";
+    auto confirmed=execute(q,files);
+    CHECK(!confirmed.contains("warning") && !confirmed.contains("error") && deletes==6);
+    expired=true;
+    int previous=requests;
+    CHECK(execute(q,files).contains("error") && requests==previous && deletes==7);
     std::remove(db);
     std::cout<<"Multimodal input, hosted tools, citations, privacy and file cleanup passed\n";
 }

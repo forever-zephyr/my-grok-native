@@ -9,6 +9,10 @@ int main() {
     auto style=richText("# 标题\n**重点** 和 `inline`\n```cpp\nint n=1;\n```");
     CHECK(style[0][0]=="heading" && style.dump().find("keyword")!=Text::npos);
     CHECK(richText("普通回答").empty());
+    auto styled=richText("- [x] **done**\n- [ ] ~~undo~~\n\n|A|B|\n|---|---|\n|*link*|[read](https://example.org)|\n\n&amp; &#x1f600;").dump();
+    for(auto mark:{"☑","☐","strike","│","italic","https://example.org","😀"}) CHECK(styled.find(mark)!=Text::npos);
+    CHECK(richText("![description](https://invalid.example/pixel)").dump().find("pixel")==Text::npos);
+    CHECK(richText(Text(150000,'_')).empty());
     const char* db="test.db";
     std::remove(db);
     std::atomic_bool stop{false};

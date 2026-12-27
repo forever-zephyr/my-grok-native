@@ -1,71 +1,167 @@
 #include "engine.hpp"
-#include <cctype>
+#include <md4c.h>
+extern "C" {
+#include <entity.h>
+}
+#include <charconv>
 #include <set>
 
 namespace native {
-// Return display fragments. Original Markdown stays untouched for copy, context and backup.
-Json richText(const Text& raw) {
-    if(raw.size()>128*1024) return Json::array();
+namespace {
+Text character(unsigned code) {
+    if(code==0 || code>0x10ffff || (code>=0xd800 && code<=0xdfff)) return "�";
+    if(code<128) return Text(1,char(code));
+    Text out;
+    if(code>=0x10000) out+=char(0xf0|(code>>18));
+    if(code>=0x800) out+=char((code<0x10000?0xe0:0x80)|((code>>12)&63));
+    out+=char((code<0x800?0xc0:0x80)|((code>>6)&63));
+    out+=char(0x80|(code&63));
+    return out;
+}
+Text entity(const Text& name) {
+    if(name.size()>3 && name[1]=='#'){
+        bool hex=name[2]=='x'||name[2]=='X';
+        unsigned code=0;
+        auto last=name.data()+name.size()-1;
+        auto r=std::from_chars(name.data()+(hex?3:2),last,code,hex?16:10);
+        if(r.ec==std::errc{} && r.ptr==last) return character(code);
+    }else if(const auto* e=entity_lookup(name.data(),name.size())){
+        return character(e->codepoints[0])+(e->codepoints[1]?character(e->codepoints[1]):"");
+    }
+    return name;
+}
+
+struct Renderer {
     Json runs=Json::array();
-    auto put=[&](const char* style,const Text& value) {
+    size_t total=0;
+    bool newline=true,heading=false,headCell=false;
+    int quote=0,em=0,strong=0,strike=0,link=0;
+    struct List { bool ordered; unsigned next; };
+    std::vector<List> lists;
+
+    void put(const char* style,const Text& value){
         if(value.empty()) return;
+        total+=value.size();
+        if(total>256*1024 || runs.size()>=768) throw Error{"样式过多"};
         if(!runs.empty() && runs.back()[0]==style) runs.back()[1].get_ref<Text&>()+=value;
         else runs.push_back(Json::array({style,value}));
-    };
-    static const std::set<Text> keywords={"auto","bool","break","case","catch","class","const","def","else",
-        "enum","false","False","for","from","fun","function","if","import","in","int","let","new","None",
-        "null","public","private","return","static","struct","switch","throw","true","True","try","val","var",
-        "void","while","yield"};
-    bool code=false;
-    for(size_t i=0;i<raw.size();){
-        auto end=raw.find('\n',i);
-        if(end==Text::npos) end=raw.size();
-        Text line=raw.substr(i,end-i);
-        if(!line.empty() && line.back()=='\r') line.pop_back();
-        i=end+1;
-        if(line.rfind("```",0)==0) {
-            if(!code && line.size()>3) put("label",line.substr(3)+"\n");
-            code=!code;
-            continue;
-        }
-        if(code) {
-            size_t pos=0;
-            while(pos<line.size()){
-                auto start=pos;
-                if(std::isalpha(static_cast<unsigned char>(line[pos])) || line[pos]=='_'){
-                    while(pos<line.size() && (std::isalnum(static_cast<unsigned char>(line[pos])) || line[pos]=='_')) ++pos;
-                    auto word=line.substr(start,pos-start);
-                    put(keywords.count(word)?"keyword":"code",word);
-                } else {
-                    while(pos<line.size() && !std::isalpha(static_cast<unsigned char>(line[pos])) && line[pos]!='_') ++pos;
-                    put("code",line.substr(start,pos-start));
-                }
-                if(runs.size()>512) return Json::array();
-            }
-        } else {
-            auto hashes=line.find_first_not_of('#');
-            if(hashes>0 && hashes<=6 && hashes<line.size() && line[hashes]==' ') put("heading",line.substr(hashes+1));
-            else if(line.rfind("> ",0)==0) put("quote","▎ "+line.substr(2));
-            else {
-                if(line.rfind("- ",0)==0 || line.rfind("* ",0)==0) line.replace(0,2,"• ");
-                size_t p=0,start=0;
-                while(p<line.size()){
-                    size_t width=line[p]=='`'?1:(line.compare(p,2,"**")==0?2:0);
-                    if(!width){++p;continue;}
-                    auto close=line.find(width==1?"`":"**",p+width);
-                    if(close==Text::npos){p+=width;continue;}
-                    put("plain",line.substr(start,p-start));
-                    put(width==1?"code":"bold",line.substr(p+width,close-p-width));
-                    start=p=close+width;
-                    if(runs.size()>512) return Json::array();
-                }
-                put("plain",line.substr(start));
-            }
-        }
-        if(end<raw.size()) put(code?"code":"plain","\n");
-        if(runs.size()>512) return Json::array();
+        newline=value.back()=='\n';
     }
-    if(runs.empty() || (runs.size()==1 && runs[0][0]=="plain")) return Json::array();
-    return runs;
+    void br(){if(!newline) put("plain","\n");}
+    void highlight(const Text& text){
+        static const std::set<Text> keywords={"auto","bool","break","case","catch","class","const","def","else",
+            "enum","false","False","for","from","fun","function","if","import","in","int","let","new","None",
+            "null","public","private","return","static","struct","switch","throw","true","True","try","val","var",
+            "void","while","yield"};
+        auto isWord=[](char c){return (c>='A' && c<='Z') || (c>='a' && c<='z') || c=='_' || (c>='0' && c<='9');};
+        size_t start=0;
+        for(size_t i=0;i<text.size();){
+            if(!isWord(text[i])){++i;continue;}
+            size_t j=i++;
+            while(i<text.size() && isWord(text[i])) ++i;
+            if(i-j<=10 && keywords.count(text.substr(j,i-j))){
+                put("code",text.substr(start,j-start));
+                put("keyword",text.substr(j,i-j));
+                start=i;
+            }
+        }
+        put("code",text.substr(start));
+    }
+    void block(MD_BLOCKTYPE type,void* detail,bool entering){
+        if(!entering){
+            switch(type){
+            case MD_BLOCK_OL: case MD_BLOCK_UL:lists.pop_back();break;
+            case MD_BLOCK_QUOTE:--quote;break;
+            case MD_BLOCK_H:heading=false;break;
+            case MD_BLOCK_TH:headCell=false;break;
+            default:break;
+            }
+            if(type==MD_BLOCK_TH || type==MD_BLOCK_TD) put("label","  │  ");
+            else if(type!=MD_BLOCK_DOC) br();
+            return;
+        }
+        switch(type){
+        case MD_BLOCK_QUOTE:++quote;break;
+        case MD_BLOCK_P:if(quote) put("quote","▎ ");break;
+        case MD_BLOCK_OL:lists.push_back({true,static_cast<MD_BLOCK_OL_DETAIL*>(detail)->start});break;
+        case MD_BLOCK_UL:lists.push_back({false,0});break;
+        case MD_BLOCK_LI:{
+            if(lists.empty() || lists.size()>32) throw Error{"列表嵌套过深"};
+            br();
+            auto& list=lists.back();
+            auto item=static_cast<MD_BLOCK_LI_DETAIL*>(detail);
+            Text prefix(lists.size()*2-2,' ');
+            if(item->is_task) prefix+=item->task_mark==' '?"☐ ":"☑ ";
+            else prefix+=list.ordered?std::to_string(list.next++)+". ":"• ";
+            put("label",prefix);break;
+        }
+        case MD_BLOCK_H:heading=true;break;
+        case MD_BLOCK_HR:put("label","────────");break;
+        case MD_BLOCK_TH:headCell=true;break;
+        case MD_BLOCK_CODE:{
+            auto& lang=static_cast<MD_BLOCK_CODE_DETAIL*>(detail)->lang;
+            if(lang.size && lang.size<=64) put("label",Text(lang.text,lang.size)+"\n");
+            break;
+        }
+        default:break;
+        }
+    }
+    void span(MD_SPANTYPE type,void* detail,bool entering){
+        int offset=entering?1:-1;
+        switch(type){
+        case MD_SPAN_EM:em+=offset;break;
+        case MD_SPAN_STRONG:strong+=offset;break;
+        case MD_SPAN_DEL:strike+=offset;break;
+        case MD_SPAN_IMG:if(entering) put("label","[图片] ");break;
+        case MD_SPAN_A:{
+            link+=offset;
+            auto& a=*static_cast<MD_SPAN_A_DETAIL*>(detail);
+            if(!entering && !a.is_autolink && a.href.size>0 && a.href.size<=2048){
+                Text url(a.href.text,a.href.size);
+                if(url.rfind("https://",0)==0 || url.rfind("http://",0)==0) put("link"," ("+url+")");
+            }
+            break;
+        }
+        default:break;
+        }
+    }
+    void text(MD_TEXTTYPE type,Text value){
+        if(type==MD_TEXT_CODE){highlight(value);return;}
+        if(type==MD_TEXT_BR || type==MD_TEXT_SOFTBR){put("plain","\n");return;}
+        if(type==MD_TEXT_ENTITY) value=entity(value);
+        if(type==MD_TEXT_NULLCHAR) value="�";
+        const char* style=heading?"heading":link?"link":strike?"strike":strong && em?"boldItalic":
+            (strong || headCell)?"bold":em?"italic":quote?"quote":"plain";
+        put(style,value);
+    }
+};
+}
+
+// Markdown is untrusted display data. Never interpret HTML, fetch media, or
+// dispatch links. A failed or over-budget render falls back to the raw reply.
+Json richText(const Text& raw){
+    if(raw.empty() || raw.size()>128*1024) return Json::array();
+    Renderer view;
+    MD_PARSER parser{};
+    parser.flags=MD_FLAG_NOHTML|MD_FLAG_TABLES|MD_FLAG_STRIKETHROUGH|MD_FLAG_TASKLISTS|MD_FLAG_PERMISSIVEURLAUTOLINKS;
+    parser.enter_block=[](MD_BLOCKTYPE t,void* d,void* p) noexcept {
+        try{static_cast<Renderer*>(p)->block(t,d,true);return 0;}catch(...){return 1;}
+    };
+    parser.leave_block=[](MD_BLOCKTYPE t,void* d,void* p) noexcept {
+        try{static_cast<Renderer*>(p)->block(t,d,false);return 0;}catch(...){return 1;}
+    };
+    parser.enter_span=[](MD_SPANTYPE t,void* d,void* p) noexcept {
+        try{static_cast<Renderer*>(p)->span(t,d,true);return 0;}catch(...){return 1;}
+    };
+    parser.leave_span=[](MD_SPANTYPE t,void* d,void* p) noexcept {
+        try{static_cast<Renderer*>(p)->span(t,d,false);return 0;}catch(...){return 1;}
+    };
+    parser.text=[](MD_TEXTTYPE t,const MD_CHAR* s,MD_SIZE n,void* p) noexcept {
+        try{static_cast<Renderer*>(p)->text(t,Text(s,n));return 0;}catch(...){return 1;}
+    };
+    if(md_parse(raw.data(),static_cast<MD_SIZE>(raw.size()),&parser,&view)!=0) return Json::array();
+    auto& runs=view.runs;
+    if(runs.size()==1 && runs[0][0]=="plain" && (runs[0][1]==raw || runs[0][1]==raw+"\n")) return Json::array();
+    return std::move(runs);
 }
 }

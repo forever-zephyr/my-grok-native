@@ -40,6 +40,7 @@ media::Speech speech;
 std::vector<fs::path> attachments;
 std::set<Text> enabledTools;
 void stopSpeech();
+const Json& current();
 Text pending;
 Json completed;
 int dpi=96;
@@ -132,7 +133,7 @@ void layout(){
         place(Hint,x,391,width,68);
         place(Save,x,465,128,38);place(Back,x+138,465,100,38);
         place(Logout,x+width-266,465,128,38);place(Remove,x+width-128,465,128,38);
-        EnableWindow(controls[Logout],!editing.empty() && !busy);
+        EnableWindow(controls[Logout],!editing.empty() && !busy && current().value("ready",false));
         EnableWindow(controls[Remove],!editing.empty() && !busy);
         EnableWindow(controls[Fetch],!editing.empty() && (!busy || operation=="models"));
     } else {
@@ -335,8 +336,9 @@ void finish(){
         set(Status,"已加载可用模型，可输入关键词筛选");
     }else if(operation=="export") set(Status,"备份已保存，不含 API Key");
     else{
-        if(completed.at("owner")!=state.at("owner")) catalog=Json::array();
-        if(operation=="send" || completed.at("owner")!=state.at("owner") || completed.at("chat")!=state.at("chat")){
+        bool accountChanged=operation=="save" || operation=="logout" || completed.at("owner")!=state.at("owner");
+        if(accountChanged) catalog=Json::array();
+        if(operation=="send" || accountChanged || completed.at("chat")!=state.at("chat")){
             attachments.clear();enabledTools.clear();mediaLabels();
             anchor.clear();beforeEdit.clear();set(Draft,"");set(Send,"发送");
         }
@@ -466,7 +468,19 @@ void action(int id,int code){
     case Fetch:begin({{"op","models"},{"owner",editing}});break;
     case Save:
         if(value(Key).empty() && (editing.empty() || !current().value("ready",false))){set(Status,"请填写 API Key");return;}
-        begin({{"op","save"},{"owner",editing},{"name",value(Name)},{"model",value(Model)},{"key",value(Key)},{"proxy",value(Proxy)}});break;
+        begin({{"op","save"},{"owner",editing},{"name",value(Name)},{"model",value(Model)},
+               {"key",value(Key)},{"proxy",value(Proxy)},{"auth",value(Proxy).empty()?"":value(Auth)},
+               {"clearAuth",msg(ClearAuth,BM_GETCHECK)==BST_CHECKED}});break;
+    case Logout:
+        if(!editing.empty() && confirm(L"清除此账号的 API Key 和代理认证？本地对话将保留。"))
+            begin({{"op","logout"},{"owner",editing}});
+        break;
+    case ClearAuth:
+        if(code==BN_CLICKED && msg(ClearAuth,BM_GETCHECK)==BST_CHECKED) set(Auth,"");
+        break;
+    case Auth:
+        if(code==EN_CHANGE && !value(Auth).empty()) msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);
+        break;
     case Remove:
         if(confirm(L"永久删除此账号及全部本地对话？")) begin({{"op","deleteAccount"},{"owner",editing}});
         break;
@@ -507,6 +521,7 @@ void action(int id,int code){
         if(confirm(L"永久删除当前对话？")) begin({{"op","deleteChat"},{"owner",owner},{"chat",chat}});
         break;
     case Send:
+        stopSpeech();
         if(!current().value("ready",false)){editor(!owner.empty());break;}
         if(attachments.empty() && value(Draft).find_first_not_of(" \r\n\t")==Text::npos){SetFocus(controls[Draft]);break;}
         {
@@ -617,11 +632,27 @@ int launch(HINSTANCE instance,int show){
         path=utf8(db);
         set(Key,"test-fixture");
         set(Proxy,"http://127.0.0.1:8888");
+        set(Auth,"test-user:proxy-fixture");
         action(Save,BN_CLICKED);
         MSG message;
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         bool saved=from(current(),"name")=="中文 😃" && current().value("ready",false) &&
-                   from(current(),"proxy")=="http://127.0.0.1:8888" && value(Key).empty();
+                   from(current(),"proxy")=="http://127.0.0.1:8888" && value(Key).empty() && value(Auth).empty();
+        auto verifyAuth=[&](const Text& expected){
+            bool matches=false;
+            auto reply=run(path,Json{{"op","models"},{"owner",state.at("owner")}}.dump(),protect,{},stop,
+                [&](const Request& request,const Sink& sink,const std::atomic_bool&){
+                    matches=request.models && request.proxyAuth==expected;
+                    sink(R"({"data":[{"id":"fixture"}]})");
+                });
+            return matches && reply.contains("models");
+        };
+        saved=saved && verifyAuth("test-user:proxy-fixture");
+        editor(true);
+        msg(ClearAuth,BM_CLICK);
+        action(Save,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && verifyAuth("");
         set(ActiveModel,"another-model");
         action(Favorite,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
@@ -636,7 +667,9 @@ int launch(HINSTANCE instance,int show){
         saved=saved && value(Attach)=="附件 (1)" && value(ToolsButton)=="工具已选 1";
         auto files=media::read(attachments);
         saved=saved && files.size()==1 && files.front().rfind("SQLite format 3",0)==0;
-        attachments.clear();enabledTools.clear();mediaLabels();
+        begin({{"op","logout"},{"owner",state.at("owner")}});
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && !current().value("ready",true) && attachments.empty() && enabledTools.empty();
         set(Log,"");
         append("中文回复","heading");
         saved=saved && value(Log).find("中文回复")!=Text::npos;

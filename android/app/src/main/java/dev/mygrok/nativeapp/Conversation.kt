@@ -16,6 +16,8 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -32,6 +34,10 @@ import org.json.JSONObject
                 val part = parts.getJSONArray(i)
                 val style = when (part.getString(0)) {
                     "heading" -> SpanStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    "link" -> SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline)
+                    "strike" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                    "italic" -> SpanStyle(fontStyle = FontStyle.Italic)
+                    "boldItalic" -> SpanStyle(fontStyle = FontStyle.Italic, fontWeight = FontWeight.Bold)
                     "bold" -> SpanStyle(fontWeight = FontWeight.Bold)
                     "quote", "label" -> SpanStyle(color = colors.primary)
                     "keyword" -> SpanStyle(color = colors.tertiary, fontFamily = FontFamily.Monospace,

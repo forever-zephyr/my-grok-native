@@ -9,13 +9,16 @@ namespace conversation {
 inline void format(HWND log,const std::string& style){
     CHARFORMAT2W fmt{};
     fmt.cbSize=sizeof(fmt);
-    fmt.dwMask=CFM_BOLD|CFM_FACE|CFM_COLOR|CFM_SIZE|CFM_BACKCOLOR;
+    fmt.dwMask=CFM_BOLD|CFM_ITALIC|CFM_STRIKEOUT|CFM_UNDERLINE|CFM_FACE|CFM_COLOR|CFM_SIZE|CFM_BACKCOLOR;
     fmt.dwEffects=CFE_AUTOCOLOR|CFE_AUTOBACKCOLOR;
     fmt.yHeight=style=="heading"?300:230;
     bool code=style=="keyword" || style=="code";
     lstrcpynW(fmt.szFaceName,code?L"Consolas":L"Microsoft YaHei UI",LF_FACESIZE);
-    if(style=="heading" || style=="bold" || style=="keyword") fmt.dwEffects|=CFE_BOLD;
-    if(style=="quote" || style=="label" || style=="keyword"){
+    if(style=="heading" || style=="bold" || style=="boldItalic" || style=="keyword") fmt.dwEffects|=CFE_BOLD;
+    if(style=="italic" || style=="boldItalic") fmt.dwEffects|=CFE_ITALIC;
+    if(style=="link") fmt.dwEffects|=CFE_UNDERLINE;
+    if(style=="strike") fmt.dwEffects|=CFE_STRIKEOUT;
+    if(style=="link" || style=="quote" || style=="label" || style=="keyword"){
         fmt.dwEffects&=~CFE_AUTOCOLOR;
         fmt.crTextColor=style=="keyword"?RGB(110,43,149):RGB(12,93,114);
     }

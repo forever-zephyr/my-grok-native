@@ -59,3 +59,5 @@ unpack('mbedtls', 'https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls
            'bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b', 'LICENSE')
 unpack('miniz', 'https://codeload.github.com/richgel999/miniz/tar.gz/refs/tags/3.1.2',
        '98468f8924934b723276680f85238b6c78bf1f8b49b4459cc9b7214a20e2e9fb', 'LICENSE')
+unpack('md4c', 'https://codeload.github.com/mity/md4c/tar.gz/refs/tags/v0.6.0',
+       '4d151298125a81da3b2efa2e0eed8bdb7a9318569804e4fa4d7a2375ab83ef70', 'LICENSE.md')

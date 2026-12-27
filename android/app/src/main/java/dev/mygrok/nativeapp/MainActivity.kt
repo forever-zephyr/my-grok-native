@@ -181,9 +181,12 @@ class Client(app: Application) : AndroidViewModel(app) {
                     }
                     op == "export" -> { panel = ""; error = "已导出，文件不含 API Key" }
                     else -> {
-                        if (owner != result.optString("owner")) models = emptyList()
-                        if (op == "send" || owner != result.optString("owner") || chat != result.optString("chat")) {
+                        val accountChanged = op == "save" || op == "logout" || owner != result.optString("owner")
+                        if (accountChanged) models = emptyList()
+                        if (op == "send" || accountChanged || chat != result.optString("chat")) {
                             reader.stop()
+                            pickerFor = null
+                            confirmUpload = false
                             files=emptyList()
                             tools=emptySet()
                             fork = ""

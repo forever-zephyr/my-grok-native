@@ -14,7 +14,7 @@ My Grok 的独立轻量版，使用 C++17 共享聊天、账号、网络和存�
 4. 切换账号时，列表只显示当前账号的对话。新建对话使用该账号的默认模型，旧对话保留原模型，也能单独切换。Windows 支持 `Ctrl+Enter` 发送、`Ctrl+N` 新建对话。
 5. 「退出账号」清除本机保存的密钥和代理认证，保留历史。「删除账号」同时删除该账号的本地对话。需要在服务端撤销密钥时，请到官方控制台操作。
 
-**API 独立计费**。当前版本使用[官方 API](https://docs.grok.com/developers/quickstart)，尚未接入个人订阅 OAuth、GitHub 登录或网页会话。当前侧重文本对话，未迁移旧版的附件、语音、工具调用和其他模型提供商。
+**API 独立计费**。当前版本使用[官方 API](https://docs.grok.com/developers/quickstart)，尚未接入个人订阅 OAuth、GitHub 登录或网页会话。0.3.0 支持图片、文档、指定的服务端工具和系统语音。暂不支持其他模型提供商。
 
 Actions 提供测试构建。Windows 程序未做代码签名。Android 使用运行器生成的临时测试签名，不同构建可能无法直接覆盖安装，升级前请先导出备份。请勿将测试构建当作正式签名版本分发。
 
@@ -22,7 +22,7 @@ Actions 提供测试构建。Windows 程序未做代码签名。Android 使用�
 
 - 每个账号可分别选择直连（留空）、HTTP CONNECT（如 `http://127.0.0.1:8080`）或代理解析域名的 SOCKS5（如 `socks5h://127.0.0.1:1080`）。支持域名和 IPv4。直连会跳过环境代理，设备 VPN 仍可能影响流量。代理失败时不会改用直连。
 - 认证在独立的密码框中填写 `用户名:密码`。留空沿用同一代理的认证。变更代理地址会清除旧认证。HTTP Basic 和 SOCKS5 认证在到达代理前可能以明文传输，请仅使用可信代理。
-- 请求仅发送到 `https://api.grok.com/v1/models` 和 `https://api.grok.com/v1/responses`。验证 TLS 证书和主机名，禁止自动重定向。聊天请求设置 `store=false`，服务商的数据处理仍以其官方政策为准。
+- 核心仅访问 `https://api.grok.com/v1/` 下的 `models`、`responses`、`files` 和 `files/{id}`。验证 TLS 证书和主机名，禁止自动重定向。聊天请求设置 `store=false`，服务商的数据处理仍以其官方政策为准。
 - API Key 与代理认证分别按账号保护。Android 使用 Android Keystore 的 AES-GCM，Windows 使用当前用户的 DPAPI。账号名称、代理地址与历史存储于本地 SQLite，**聊天内容未加密**。Android 放在应用私有的 noBackupFilesDir，Windows 放在 `%LOCALAPPDATA%\MyGrokNative\chat.db`。
 - 只将完整成功的一问一答写入历史。停止、断线或响应不完整时保留输入，停止本地请求无法撤销已发生的 API 用量。
 - 历史列表每页 50 条，每次最多加载 50 轮、2 MiB，可逐页查看更早消息并回到最新。发送时最多带最近 20 轮、256 KiB 的完整上下文。单次输入上限 64 KiB，回答上限 1 MiB。这些限制按 UTF-8 字节数计算。
@@ -31,15 +31,24 @@ Actions 提供测试构建。Windows 程序未做代码签名。Android 使用�
 
 - Android 点击顶部的模型名称，Windows 使用聊天窗口上方的模型输入框。可以刷新列表、搜索、输入模型 ID、收藏或取消收藏。每个账号单独保存收藏。空白对话中切换会修改此账号的默认模型，已保存的会话只改自身模型。刷新会请求当前账号的模型目录。
 - Android 在每条回复下操作。Windows 先在输入区上方选择轮次，再点击「编辑」「重新生成」或「复制」。编辑和重新生成会带上所选问题之前的上下文。收到完整回复后，历史列表会多出一个独立分支，原对话保留。重新生成会发起新的计费请求。
-- 支持 Markdown 标题、引用、无序列表、粗体、行内代码和围栏代码块，常用编程关键字带高亮。流式输出先显示原文，结束后应用样式。超长或样式极多的回复回退至纯文本。复制、历史存储和后续请求都保留原文。
+- 使用 MD4C 解析 Markdown 标题、引用、嵌套列表、任务列表、表格、粗斜体、删除线和代码，常用编程关键字带高亮。表格按行显示，用竖线分隔各列。链接仅显示，远程图片不自动加载，HTML 不执行。流式输出先显示原文，结束后应用样式。超长或样式极多的回复回退至纯文本。复制、历史存储和后续请求都保留原文。
 - 在历史中按标题、问题或回答查找，搜索覆盖当前账号的所有对话。Android 点「对话设置」可改名，Windows 在顶部编辑标题后点「改标题」。
+
+## 附件、工具与语音
+
+- 在输入框附近点「附件」选择文件，发送前确认文件名。Android 点已选文件可移除，Windows 再点「附件」管理。每条消息最多 4 个文件，合计 8 MiB。空白提问默认发送「请分析所附内容。」
+- [JPEG、PNG 和 WebP](https://docs.grok.com/developers/model-capabilities/images/understanding) 随当前请求发送。UTF-8 文本（如 TXT、Markdown、CSV、JSON、日志或常见源代码）连同文件名作为输入发送，单个最多 256 KiB。请先检查文件中的隐私信息。
+- [PDF、DOCX、XLSX 和 PPTX](https://docs.grok.com/developers/model-capabilities/files/chat-with-files) 使用通用文件名上传到 [Files API](https://docs.grok.com/developers/files/managing-files)。客户端请求一小时有效期，服务端确认有效期后才发送问题。请求结束、失败或取消后，客户端会通过原账号及代理尝试删除已取得 ID 的文件。中断、断网或服务异常可能使文件残留，可在[官方文件管理](https://console.x.ai/team/default/files)核对。
+- 历史只记录附件名，不保存附件原文。后续轮次只携带文本问答，重新分析文件需要再次选择。回答可能引用文件内容，也会随历史保存和导出。
+- 「联网与工具」可逐条开启[网页搜索](https://docs.grok.com/developers/tools/web-search)、[X 搜索](https://docs.grok.com/developers/tools/x-search)和[代码解释器](https://docs.grok.com/developers/tools/code-execution)。工具在服务端执行，可能额外计费。发送成功后开关复位。模型和账号权限决定实际可用性。回答下方显示服务返回的用量和最多 16 条 HTTPS 来源，Android 点摘要展开。
+- 「听写」只将识别结果填入草稿。Android 在回答下点「朗读」，Windows 选择轮次后点「朗读」。由系统语音服务处理，可能需要语音包及麦克风权限。系统服务可能联网，网络设置独立于聊天代理。Windows 听写最长 60 秒。
 
 ## 在 Android 与 Windows 间迁移
 
 Android 打开顶部账号菜单，可导出全部账号或当前账号，在「对话设置」中可以单独导出此对话。Windows 点「导出…」后选择范围。导入始终追加新账号，重名会自动编号，原数据保留。导入失败会回滚。检查代理地址后再填写密钥。
 
 - **可选密码保护**。输入两次相同密码导出加密 JSON。建议使用密码管理器生成的长随机密码，密码不可找回。密码为 12 至 256 个 UTF-8 字节，不能换行。两端使用 Mbed TLS 的 PBKDF2-HMAC-SHA256（600,000 次迭代，随机 16 字节盐）和 AES-256-GCM（随机 12 字节 nonce、16 字节认证标签）。解密并验证完整性后才导入。
-- **密码留空时文件为明文**。原生备份包含选中范围内的账号名称、代理地址、模型、收藏和文本对话。两种格式都排除 API Key 和代理认证。支持读取首版 Native JSON。单个备份最多 16 MiB、256 个账号，密文编码也计入上限。超限时可以分账号、分对话导出。
+- **密码留空时文件为明文**。原生备份包含选中范围内的账号名称、代理地址、模型、收藏、文本对话以及对应的附件名、工具选择、来源和用量。两种格式都排除 API Key 和代理认证。支持读取首版 Native JSON。单个备份最多 16 MiB、256 个账号，密文编码也计入上限。超限时可以分账号、分对话导出。
 - **从旧版 My Grok 3.4.1 迁移**。在旧版备份时包含数据库，建议不包含附件。使用新客户端的「导入备份」选择 ZIP，密码留空。仅在内存读取根目录的 `rikka_hub.db`，将每个会话当前选中分支中的完整文本问答导入新的「旧版 My Grok」账号，默认模型为 `grok-4.7`。不会加载设置、凭据、旧代理、附件、工具输出、独立推理字段或未选中的候选消息。ZIP 上限 16 MiB，解压后的数据库上限 32 MiB。含非空独立 WAL 的旧快照需要在旧版重新导出。保留原始备份以便核对。
 
 ## 源码与验证
@@ -55,7 +64,7 @@ Android 打开顶部账号菜单，可导出全部账号或当前账号，在「
 
 在 GitHub 上 fork 后启用 Actions，选择 **Build and test → Run workflow**。推送到 main 或提交 PR 也会触发。无需配置真实 API Key、签名凭据或自托管运行器。只使用 GitHub Actions 进行构建和测试。
 
-Linux 使用 AddressSanitizer 与 UndefinedBehaviorSanitizer 检查共享代码。测试覆盖基于旧版表结构生成的 SQLite ZIP 样本、加密往返、错误密码回滚和会话隔离。Windows 运行同一套核心用例，并验证 Win32 窗口、Unicode 和 DPAPI。Android 分别构建 ARM64 与 x86_64，使用托管模拟器验证 Compose 录入、JNI、Keystore、模型切换、收藏与导入导出。测试不会登录真实账号或产生推理费用，无法替代真实 API、代理和物理设备验收。
+Linux 使用 AddressSanitizer 与 UndefinedBehaviorSanitizer 检查共享代码。测试覆盖基于旧版表结构生成的 SQLite ZIP 样本、加密往返、错误密码回滚、会话隔离、Markdown 渲染和模拟的附件提交、删除、工具与引用。Windows 运行同一套核心用例，并验证 Win32 窗口、Unicode、代理认证的保存与清除和 DPAPI。Android 分别构建 ARM64 与 x86_64，使用托管模拟器验证 Compose 录入、JNI、Keystore、模型切换、收藏、工具开关、无效附件拒绝与导入导出。测试不会登录真实账号或产生推理费用，无法替代真实 API、代理和物理设备验收。
 
 ### 依赖来源
 
@@ -66,6 +75,7 @@ Linux 使用 AddressSanitizer 与 UndefinedBehaviorSanitizer 检查共享代码�
 | [curl 8.24.0](https://github.com/curl/curl/tree/curl-8_24_0) | curl | 共享 HTTP、代理及流式传输 |
 | [Mbed TLS 3.6.8](https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.8) | Apache-2.0 或 GPL-2.0-or-later | 双端备份加密、Android TLS（系统根证书） |
 | [miniz 3.1.2](https://github.com/richgel999/miniz/tree/3.1.2) | MIT | 在内存中读取旧版 ZIP 数据库 |
+| [MD4C 0.6.0](https://github.com/mity/md4c/tree/v0.6.0) | MIT | 原生 Markdown 解析和字符实体解码 |
 | [AndroidX](https://android.googlesource.com/platform/frameworks/support/)、[Kotlin](https://github.com/JetBrains/kotlin)、[kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines) | Apache-2.0 | Android 界面与生命周期 |
 
-各 Android 依赖版本见 [Gradle 配置](android/app/build.gradle.kts)。Windows 使用系统提供的 Schannel、DPAPI、Win32 和通用对话框。这些属于平台接口，受 Windows 自身许可约束。项目不附带第三方闭源网络 SDK。
+各 Android 依赖版本见 [Gradle 配置](android/app/build.gradle.kts)。Windows 使用系统提供的 Schannel、DPAPI、Win32、SAPI 和通用对话框。这些属于平台接口，受 Windows 自身许可约束。项目不附带第三方闭源网络 SDK。

@@ -56,15 +56,19 @@ bool validUrl(const Text& s){
         s.find_first_of(" \r\n\t\\")==Text::npos && s.find('\0')==Text::npos;
 }
 void source(Json& info,const Json& item){
-    if(!item.is_object() || item.value("type","")!="url_citation") return;
-    auto url=item.value("url","");
+    if(!item.contains("type") || item["type"]!="url_citation" ||
+       !item.contains("url") || !item["url"].is_string()) return;
+    const auto& url=item["url"].get_ref<const Text&>();
     if(!validUrl(url)) return;
     auto& sources=info["sources"];
     if(sources.size()>=16) return;
     for(auto& s:sources) if(s["url"]==url) return;
-    auto title=item.value("title","");
+    Text title;
+    if(item.contains("title") && item["title"].is_string()) title=item["title"].get<Text>();
     if(title.size()>512 || title.find_first_of("\r\n\t")!=Text::npos || title.find('\0')!=Text::npos) title.clear();
-    sources.push_back({{"url",url},{"title",title}});
+    Json entry={{"url",url},{"title",title}};
+    if(entry.dump().size()<=3072) sources.push_back(std::move(entry));
+    else if(sources.empty()) info.erase("sources");
 }
 }
 void recordResponse(const Json& event,Json& info){
@@ -156,8 +160,11 @@ Json Inputs::payload(const Json& command,const std::vector<Text>& files,Json his
                 require(id.find_first_not_of(Text(alphabet)+"-_")==Text::npos &&
                     (id.rfind("file_",0)==0 || id.rfind("file-",0)==0),"上传响应无效");
                 uploaded.push_back(id);
-                require(result.contains("expires_at") && result["expires_at"].is_number_integer() &&
-                        result["expires_at"].get<int64_t>()>0,"服务未确认文档有效期，已停止发送");
+                require(result.contains("created_at") && result["created_at"].is_number_unsigned() &&
+                        result.contains("expires_at") && result["expires_at"].is_number_unsigned() &&
+                        result["expires_at"].get<uint64_t>()>result["created_at"].get<uint64_t>() &&
+                        result["expires_at"].get<uint64_t>()-result["created_at"].get<uint64_t>()<=3600,
+                        "服务未确认文档一小时有效期，已停止发送");
                 parts.push_back({{"type","input_file"},{"file_id",id}});
             }
         }
@@ -177,7 +184,15 @@ bool Inputs::cleanup() noexcept {
             Request remove;
             remove.key=account.key;remove.proxy=account.proxy;remove.proxyAuth=account.proxyAuth;
             remove.removeId=id;
-            transport(remove,[](const Text&){},active);
+            Text body;
+            transport(remove,[&](const Text& chunk){
+                require(body.size()+chunk.size()<=65536);
+                body+=chunk;
+            },active);
+            if(!body.empty()){
+                auto result=parse(body);
+                if(!result.value("deleted",false) || result.value("id",id)!=id) success=false;
+            }
         }catch(...){success=false;}
     }
     return success;

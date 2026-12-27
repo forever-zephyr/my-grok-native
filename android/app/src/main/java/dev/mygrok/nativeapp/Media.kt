@@ -182,6 +182,7 @@ internal val toolLabels = linkedMapOf("web_search" to "网页搜索", "x_search"
     val summary = buildList {
         if (tools != null) for (i in 0 until tools.length()) toolLabels[tools.getString(i)]?.let { add(it) }
         if (usage?.has("total_tokens") == true) add("${usage.getLong("total_tokens")} tokens")
+        else if (usage != null) add("查看用量")
         if (sources != null) add("${sources.length()} 个来源")
     }
     if (summary.isNotEmpty()) {
