@@ -1,6 +1,7 @@
 #include "internal.hpp"
 #include "inputs.hpp"
 #include "versions.hpp"
+#include "context.hpp"
 
 namespace native {
 namespace detail {
@@ -18,6 +19,7 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
     Query profiles(d,"SELECT id,name,model,proxy FROM profiles WHERE (?='' OR id=?) ORDER BY rowid",{owner,owner});
     while(profiles.next()) {
         Json p={{"name",profiles.get(1)},{"model",profiles.get(2)},{"proxy",profiles.get(3)},{"chats",Json::array()}};
+        if(chat.empty()) ChatContext::read(d,profiles.get(0),{}).exportTo(p);
         auto favorites=favoriteModels(d,profiles.get(0));
         if(!favorites.empty()) p["favorites"]=std::move(favorites);
         bound(p);
@@ -25,6 +27,7 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
         while(chats.next()){
             Json chat={{"title",chats.get(1)},{"model",chats.get(2)},{"turns",Json::array()}};
             if(chats.get(3)=="1") chat["pinned"]=true;
+            ChatContext::read(d,profiles.get(0),chats.get(0)).exportTo(chat);
             bound(chat);
             Query turns(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id),id,EXISTS(SELECT 1 FROM variants WHERE turn=turns.id) FROM turns WHERE chat=? ORDER BY id",{chats.get(0)});
             while(turns.next()){
@@ -57,7 +60,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
     require(!profiles.empty(),"备份里没有账号");
     require(profiles.size()<=256,"单次最多导入 256 个账号");
     for(auto& p:profiles) {
-        require(p.size()==(p.contains("favorites")?5:4));
+        require(p.size()==4+size_t(p.contains("favorites"))+size_t(p.contains("context")));
         Profile profile(p);
         auto original=profile.name;
         int suffix=1;
@@ -71,6 +74,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
         }
         auto id=addProfile(d,profile);
         if(first.empty()) first=id;
+        if(p.contains("context")) ChatContext::from(p.at("context"),true).save(d,id,{});
         if(p.contains("favorites")) {
             auto& list=array(p,"favorites");
             require(list.size()<=256);
@@ -78,10 +82,11 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
                 Query(d,"INSERT INTO favorites(owner,model) VALUES(?,?)",{id,modelId({{"model",m}})}).next();
         }
         for(auto& c:array(p,"chats")){
-            require(c.size()==(c.contains("pinned")?4:3));
+            require(c.size()==3+size_t(c.contains("pinned"))+size_t(c.contains("context")));
             auto model=field(c,"model",128);
             require(model.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos);
             auto chat=addChat(d,id,model,field(c,"title",256));
+            if(c.contains("context")) ChatContext::from(c.at("context"),true).save(d,id,chat);
             if(c.value("pinned",false)) Query(d,"INSERT INTO pinned_chats(chat) VALUES(?)",{chat}).next();
             for(auto& t:array(c,"turns")){
                 require(t.size()==2+size_t(t.contains("info"))+size_t(t.contains("versions")));
@@ -248,11 +253,12 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             require(anchor.empty() || (!chat.empty() && anchor.size()<=20 &&
                     anchor.find_first_not_of("0123456789")==Text::npos),"分支位置无效");
             Json input=Json::array();
+            if(!chat.empty()) model=Query(d,"SELECT model FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
+            auto context=ChatContext::read(d,owner,chat);
             if(!chat.empty()) {
-                model=Query(d,"SELECT model FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
                 if(!anchor.empty()) Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,anchor}).one();
-                Query history(d,"SELECT q,a FROM turns WHERE chat=? AND (?='' OR id<?) ORDER BY id DESC LIMIT 20",
-                              {chat,anchor,anchor});
+                Query history(d,"SELECT q,a FROM turns WHERE chat=? AND (?='' OR id<?) ORDER BY id DESC LIMIT ?",
+                              {chat,anchor,anchor,std::to_string(context.rounds)});
                 size_t total=0;
                 while(history.next()){
                     auto user=history.get(0), reply=history.get(1);
@@ -266,7 +272,9 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             Inputs attachments(req,send);
             Stream stream(emit,attachments.info);
             try {
-                req.body=attachments.payload(j,files,std::move(input),model,q,cancel).dump();
+                auto payload=attachments.payload(j,files,std::move(input),model,q,cancel);
+                if(!context.review && !context.prompt.empty()) payload["instructions"]=context.prompt;
+                req.body=payload.dump();
                 if(cancel) throw Error{"已停止，输入已保留"};
                 send(req,[&](const Text& s){stream.feed(s);},cancel);
                 if(cancel) throw Error{"已停止，输入已保留"};
@@ -279,7 +287,13 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             cleanupFailed=!attachments.cleanup();
             if(cancel) throw Error{cleanupFailed?"已停止，临时文档删除失败，请在官方文件管理中核对":"已停止，输入已保留"};
             d.exec("BEGIN IMMEDIATE");
-            if(chat.empty()) chat=addChat(d,owner,model,titleFor(q));
+            if(chat.empty()){
+                chat=addChat(d,owner,model,titleFor(q));
+                // Freeze only the instructions actually used for the first answer.
+                if(context.review) context.prompt.clear();
+                context.review=false;
+                if(!context.prompt.empty() || context.rounds!=20) context.save(d,owner,chat);
+            }
             else {
                 // Re-check after the network call. Never resurrect a deleted conversation.
                 require(Query(d,"SELECT model FROM chats WHERE id=? AND owner=?",{chat,owner}).one()==model,
@@ -287,6 +301,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 if(!anchor.empty()){
                     Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,anchor}).one();
                     auto branch=addChat(d,owner,model,"分支 · "+titleFor(q));
+                    context.save(d,owner,branch);
                     Query prefix(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id),id FROM turns "
                                    "WHERE chat=? AND id<? ORDER BY id",{chat,anchor});
                     while(prefix.next()){
@@ -339,6 +354,10 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             } else if(op=="import") {
                 require(j.at("backup").dump().size()<=MaxFile);
                 owner=restore(d,j.at("backup"),stats); chat.clear();
+            } else if(op=="context") {
+                if(chat.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
+                else Query(d,"SELECT id FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
+                ChatContext::from(j.at("context"),false).save(d,owner,chat);
             } else if(op=="version") {
                 selectVersion(d,j);
             } else if(op=="pin") {
@@ -371,7 +390,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 owner.clear(); chat.clear();
             } else throw Error{"未知操作"};
         }
-        auto result=op=="version"?snapshot(d,owner,chat,page,j.value("search",""),j.value("before","")):
+        auto result=(op=="version" || op=="context")?snapshot(d,owner,chat,page,j.value("search",""),j.value("before","")):
                                   snapshot(d,owner,chat,0);
         if(op=="import") result["summary"]=stats.summary();
         if(cleanupFailed) result["warning"]="对话已保存，临时文档删除失败，请在官方文件管理中核对";

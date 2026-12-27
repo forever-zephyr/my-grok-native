@@ -1,4 +1,5 @@
 #include "versions.hpp"
+#include "context.hpp"
 
 namespace native::detail {
 Text addChat(Db& d, const Text& owner, const Text& model, const Text& title) {
@@ -70,7 +71,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
         std::reverse(messages.begin(),messages.end());
     }
     return {{"accounts",accounts},{"owner",owner},{"chat",chat},{"chats",chats},{"model",model},
-            {"turns",messages},{"more",more},{"page",page},{"search",search},
+            {"turns",messages},{"context",ChatContext::read(d,owner,chat).view()},{"more",more},{"page",page},{"search",search},
             {"title",title},{"pinned",pinned},{"favorites",favoriteModels(d,owner)},{"older",older},{"before",before}};
 }
 }

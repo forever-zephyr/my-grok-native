@@ -17,6 +17,10 @@ class ClientTest {
         ui.onNodeWithText("API Key").performTextInput("test-fixture")
         ui.onNodeWithText("保存账号").performScrollTo().performClick()
         ui.waitUntil(15000) {ui.onAllNodesWithText("Testing").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("默认设置").performClick()
+        ui.onNodeWithText("系统提示词").performTextInput("Use plain language")
+        ui.onNodeWithText("保存设置").performScrollTo().performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithText("保存设置").fetchSemanticsNodes().isEmpty() }
         ui.onNodeWithText("grok-4.7", substring = true).performClick()
         ui.onNodeWithText("收藏").performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("取消收藏").fetchSemanticsNodes().isNotEmpty() }
@@ -46,8 +50,11 @@ class ClientTest {
         val profile = file.getJSONArray("accounts").getJSONObject(0)
         Assert.assertEquals("grok-4.7", profile.getJSONArray("favorites").getString(0))
         Assert.assertEquals("model-new", profile.getString("model"))
+        Assert.assertEquals("Use plain language", profile.getJSONObject("context").getString("prompt"))
         val restore = b.invoke(path, ("IMPORT\n" + file.toString()).encodeToByteArray())!!
-        val profiles = JSONObject(restore.decodeToString()).getJSONArray("accounts")
+        val restored = JSONObject(restore.decodeToString())
+        Assert.assertTrue(restored.getJSONObject("context").getBoolean("review"))
+        val profiles = restored.getJSONArray("accounts")
         Assert.assertEquals(2, profiles.length())
         Assert.assertTrue(profiles.getJSONObject(0).getBoolean("ready"))
         Assert.assertFalse(profiles.getJSONObject(1).getBoolean("ready"))

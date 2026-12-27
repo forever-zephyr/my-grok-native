@@ -287,8 +287,13 @@ class MainActivity : ComponentActivity() {
                         Text(model + if (active.getString("proxy").isBlank()) "  ·  直连 ▾" else "  ·  独立代理 ▾",
                             maxLines=1, overflow=TextOverflow.Ellipsis)
                     }
-                    if(vm.chat.isNotEmpty()) TextButton({vm.panel="title"},enabled=idle) {
-                        Text("对话设置")
+                    val review = vm.state.optJSONObject("context")?.optBoolean("review") == true
+                    TextButton({vm.panel=if(vm.chat.isEmpty()) "context" else "title"},enabled=idle) {
+                        Text(when {
+                            review -> "提示词待确认"
+                            vm.chat.isEmpty() -> "默认设置"
+                            else -> "对话设置"
+                        })
                     }
                 }
             }
@@ -345,9 +350,15 @@ class MainActivity : ComponentActivity() {
                 when(vm.panel) {
                     "tools" -> ToolSheet(vm)
                     "models" -> ChooseModel(vm)
+                    "context" -> ContextSettings(vm)
                     "title" -> {
                         var title by remember { mutableStateOf(vm.state.getString("title")) }
                         Text("对话设置", style=MaterialTheme.typography.headlineSmall)
+                        val context = vm.state.getJSONObject("context")
+                        FilledTonalButton({ vm.panel = "context" }, enabled = idle) {
+                            Text(if (context.getBoolean("review")) "核对导入的提示词"
+                                 else "系统提示词与历史 · ${context.getInt("rounds")} 轮")
+                        }
                         OutlinedTextField(title,{title=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("对话标题")})
                         Button({vm.execute(command("rename",vm.owner,vm.chat).put("title",title))},
                             enabled=idle && title.isNotBlank()) { Text("保存标题") }
@@ -355,7 +366,7 @@ class MainActivity : ComponentActivity() {
                         FilledTonalButton({
                             vm.execute(command("pin",vm.owner,vm.chat).put("enabled",!pinned))
                         }, enabled=idle) { Text(if(pinned) "取消置顶" else "置顶对话") }
-                        Text("可加密导出对话及代理地址，不含密钥。",style=MaterialTheme.typography.bodySmall)
+                        Text("可加密导出对话、提示词及代理地址，不含密钥。",style=MaterialTheme.typography.bodySmall)
                         TextButton({vm.exportScope="chat"},enabled=idle){Text("只导出当前对话")}
                         Text("Markdown 包含所有轮次的问答原文，未加密，无法用于恢复。",style=MaterialTheme.typography.bodySmall)
                         TextButton({
@@ -371,7 +382,7 @@ class MainActivity : ComponentActivity() {
                         }
                         Button({vm.edit(null)},enabled=idle) { Text("添加账号") }
                         Text("支持 Native JSON 和旧版 My Grok ZIP。保留问答版本，可选恢复旧附件。",style=MaterialTheme.typography.bodySmall)
-                        Text("备份可加密，含对话及代理地址，不含密钥。导入会追加账号，重名自动编号。",style=MaterialTheme.typography.bodySmall)
+                        Text("备份可加密，含对话、提示词及代理地址，不含密钥。导入会追加账号，重名自动编号。",style=MaterialTheme.typography.bodySmall)
                         Row {
                             TextButton({vm.exportScope="import"},enabled=idle){Text("导入备份")}
                             TextButton({vm.exportScope="account"},enabled=idle && active!=null){Text("导出此账号")}

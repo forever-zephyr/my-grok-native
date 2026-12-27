@@ -68,7 +68,11 @@ def check_metadata_only(digest):
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for item in archive.infolist():
             name = item.filename
-            if name == 'classes.jar':
+            if name == 'res/values/values.xml':
+                resources = ElementTree.fromstring(archive.read(item))
+                if resources.tag != 'resources' or len(resources) or (resources.text or '').strip():
+                    raise ValueError('Unexpected resource definitions in compatibility archive')
+            elif name == 'classes.jar':
                 with zipfile.ZipFile(io.BytesIO(archive.read(item))) as classes:
                     for entry in classes.namelist():
                         if not entry.endswith('/') and not entry.startswith('META-INF/'):

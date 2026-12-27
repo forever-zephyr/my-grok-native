@@ -166,7 +166,7 @@ import org.json.JSONObject
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (importing) "加密备份请输入密码。普通 JSON 和旧版 ZIP 请留空。旧版会导入可用的问答版本。"
-                     else "建议设置密码。留空将导出明文对话。请妥善保管密码，遗忘后无法找回。")
+                     else "建议设置密码。留空将导出明文对话和提示词。请妥善保管密码，遗忘后无法找回。")
                 OutlinedTextField(password,{password=it}, singleLine=true, label={Text("备份密码（可选）")},
                     keyboardOptions=keyboard, visualTransformation=mask, isError=!valid)
                 if(!valid) Text("密码长度须为 12 至 256 个 UTF-8 字节")
@@ -187,4 +187,44 @@ import org.json.JSONObject
             Text(if(importing) "选择文件" else if(password.isEmpty()) "明文导出" else "加密导出")
         }},
         dismissButton = { TextButton(dismiss){Text("取消")} })
+}
+
+@Composable internal fun ContextSettings(vm: Client) {
+    val initial = vm.state.getJSONObject("context")
+    val review = initial.getBoolean("review")
+    val defaults = vm.chat.isEmpty()
+    var prompt by remember(initial) { mutableStateOf(initial.getString("prompt")) }
+    var rounds by remember(initial) { mutableIntStateOf(initial.getInt("rounds")) }
+    val bytes = remember(prompt) { prompt.encodeToByteArray().size }
+    val idle = vm.busy.isEmpty()
+    Text(if (defaults) "新对话默认设置" else "当前对话的上下文", style = MaterialTheme.typography.headlineSmall)
+    Text(if (defaults) "仅用于此账号的新对话，已有对话保持原设置。"
+         else "从下一条消息生效。新分支也会沿用此设置。", style = MaterialTheme.typography.bodyMedium)
+    if (review) {
+        Text("导入的提示词尚未启用。请核对全文，或清空后保存。", color = MaterialTheme.colorScheme.error)
+    }
+    OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth(), enabled = idle,
+        label = { Text("系统提示词") }, minLines = 3, maxLines = 7, isError = bytes > 8192,
+        supportingText = { Text("$bytes / 8192 字节 · 会随每条消息发送，勿填密钥") })
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(if (rounds == 0) "不发送历史消息" else "最多带上最近 $rounds 轮问答",
+                style = MaterialTheme.typography.titleMedium)
+            Slider(rounds.toFloat(), { rounds = kotlin.math.round(it).toInt() },
+                valueRange = 0f..20f, steps = 19, enabled = idle)
+            Text("0 到 20 轮，最多 256 KiB。不会删除本地历史。", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        Button({
+            val value = JSONObject().put("prompt", prompt).put("rounds", rounds)
+            vm.execute(command("context", vm.owner, vm.chat).put("context", value)
+                .put("page", vm.state.optInt("page")).put("before", vm.state.optString("before"))
+                .put("search", vm.state.optString("search")))
+        }, enabled = idle && bytes <= 8192) {
+            Text(if (review && prompt.isNotBlank()) "确认并启用" else "保存设置")
+        }
+        TextButton({ prompt = ""; rounds = 20 }, enabled = idle) { Text("恢复默认") }
+        TextButton({ vm.panel = "" }, enabled = idle) { Text("取消") }
+    }
 }

@@ -19,7 +19,7 @@ using namespace native;
 using Wide = std::wstring;
 namespace fs = std::filesystem;
 enum Control {
-    Accounts=100, Add, Edit, History, Prev, Next, NewChat, DeleteChat, PinChat, Import, Export,
+    Accounts=100, Add, Edit, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
     SwitchModel, Favorite, Earlier, Latest, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
@@ -140,7 +140,7 @@ void layout(){
         int side=248,x=side+26;
         place(Accounts,14,16,side,320);
         place(Add,14,55,120,34);place(Edit,142,55,120,34);
-        place(NewChat,14,101,side,36);
+        place(NewChat,14,101,120,36);place(ChatSettings,142,101,120,36);
         place(SearchText,14,147,182,30);place(SearchButton,202,146,60,32);
         place(History,14,185,side,h-359);
         place(Prev,14,h-166,120,32);place(Next,142,h-166,120,32);
@@ -173,7 +173,7 @@ void layout(){
             EnableWindow(controls[id],!busy && !from(state,"chat").empty());
         EnableWindow(controls[CancelFork],!busy && !anchor.empty());
         EnableWindow(controls[ModelList],any && (!busy || operation=="models"));
-        for(int id:{Edit,NewChat,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite,Attach,ToolsButton,Dictate}) EnableWindow(controls[id],!busy && any);
+        for(int id:{Edit,NewChat,ChatSettings,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite,Attach,ToolsButton,Dictate}) EnableWindow(controls[id],!busy && any);
         EnableWindow(controls[Send],any && (!busy || operation=="send"));
         EnableWindow(controls[DeleteChat],!busy && !from(state,"chat").empty());
         EnableWindow(controls[Prev],!busy && state.at("page").get<int>()>0);
@@ -227,6 +227,8 @@ void render(){
     Text model=from(state,"model");
     if(model.empty()) model=from(p,"model");
     set(Header,p.empty()?"My Grok":(from(p,"proxy").empty()?"直连":"独立代理"));
+    set(ChatSettings,state.contains("context") && state.at("context").value("review",false)?"提示词待确认":
+                     (from(state,"chat").empty()?"默认设置":"上下文设置"));
     set(PinChat,state.value("pinned",false)?"取消置顶":"置顶对话");
     set(ChatTitle,from(state,"chat").empty()?"新对话":from(state,"title"));
     set(SearchText,from(state,"search"));
@@ -406,7 +408,7 @@ INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
         SetWindowLongPtrW(dialog,DWLP_USER,lp);
         auto& request=*reinterpret_cast<BackupPrompt*>(lp);
         SetDlgItemTextW(dialog,501,request.save?
-            L"备份含对话和代理地址。密码至少 12 字节，遗忘无法找回。留空将导出明文。":
+            L"备份含对话、提示词和代理地址。密码至少 12 字节，遗忘无法找回。留空将导出明文。":
             L"加密备份请填写密码。普通 JSON 或旧版 ZIP 请留空。");
         for(int id:{502,504}) SendDlgItemMessageW(dialog,id,EM_SETLIMITTEXT,256,0);
         if(!request.save){
@@ -435,6 +437,56 @@ INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
         return TRUE;
     }
     EndDialog(dialog,IDOK);return TRUE;
+}
+INT_PTR CALLBACK contextDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
+    if(message==WM_INITDIALOG){
+        SetWindowLongPtrW(dialog,DWLP_USER,lp);
+        const auto& value=*reinterpret_cast<Json*>(lp);
+        SetWindowTextW(dialog,from(state,"chat").empty()?L"此账号 · 新对话默认设置":L"仅当前对话 · 上下文设置");
+        if(value.at("review").get<bool>()){
+            SetDlgItemTextW(dialog,603,L"导入的提示词尚未启用。请核对全文，或清空后保存。启用后随每条消息发送。");
+            SetDlgItemTextW(dialog,IDOK,L"确认并保存");
+        }
+        Wide lines;
+        for(auto c:wide(from(value,"prompt"))){
+            if(c==L'\n') lines+=L'\r';
+            lines+=c;
+        }
+        SendDlgItemMessageW(dialog,602,EM_SETLIMITTEXT,16384,0);
+        SetDlgItemTextW(dialog,602,lines.c_str());
+        for(int i=0;i<=20;++i){
+            auto label=i?std::to_wstring(i)+L" 轮":Wide(L"0 · 不发送历史");
+            SendDlgItemMessageW(dialog,605,CB_ADDSTRING,0,(LPARAM)label.c_str());
+        }
+        SendDlgItemMessageW(dialog,605,CB_SETCURSEL,value.at("rounds").get<int>(),0);
+        if(smoke){
+            SetDlgItemTextW(dialog,602,L"简洁\r\n回答");
+            SendDlgItemMessageW(dialog,605,CB_SETCURSEL,3,0);
+            PostMessageW(dialog,WM_COMMAND,IDOK,0);
+        }
+        return TRUE;
+    }
+    if(message!=WM_COMMAND) return FALSE;
+    if(LOWORD(wp)==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
+    if(LOWORD(wp)==607){
+        SetDlgItemTextW(dialog,602,L"");
+        SendDlgItemMessageW(dialog,605,CB_SETCURSEL,20,0);
+        return TRUE;
+    }
+    if(LOWORD(wp)!=IDOK) return FALSE;
+    Wide lines(GetWindowTextLengthW(GetDlgItem(dialog,602))+1,0);
+    lines.resize(GetDlgItemTextW(dialog,602,lines.data(),int(lines.size())));
+    lines.erase(std::remove(lines.begin(),lines.end(),L'\r'),lines.end());
+    auto prompt=utf8(lines);
+    int rounds=int(SendDlgItemMessageW(dialog,605,CB_GETCURSEL,0,0));
+    if((!lines.empty() && prompt.empty()) || prompt.size()>8192 || rounds<0 || rounds>20){
+        MessageBoxW(dialog,L"请填写有效文本（最多 8192 个 UTF-8 字节），并选择历史轮数。",L"My Grok",MB_ICONWARNING);
+        return TRUE;
+    }
+    auto& value=*reinterpret_cast<Json*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    value={{"prompt",prompt},{"rounds",rounds}};
+    EndDialog(dialog,IDOK);
+    return TRUE;
 }
 void action(int id,int code){
     if(busy){
@@ -627,6 +679,14 @@ void action(int id,int code){
             if(index>=0) begin({{"op","view"},{"owner",owner},{"chat",state.at("chats").at(index).at("id")},{"page",page},{"search",from(state,"search")}});
         } break;
     case Prev:case Next:begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page+(id==Prev?-1:1)},{"search",from(state,"search")}});break;
+    case ChatSettings:{
+        if(owner.empty()) break;
+        auto value=state.at("context");
+        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(600),win,contextDialog,(LPARAM)&value)==IDOK)
+            begin({{"op","context"},{"owner",owner},{"chat",chat},{"context",value},
+                   {"before",from(state,"before")},{"search",from(state,"search")},{"page",page}});
+        break;
+    }
     case NewChat:begin({{"op","view"},{"owner",owner}});break;
     case PinChat:
         begin({{"op","pin"},{"owner",owner},{"chat",chat},{"enabled",!state.value("pinned",false)}});break;
@@ -657,7 +717,7 @@ void initialize(){
     create(Accounts,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
     button(Add,L"添加账号");button(Edit,L"编辑账号");
     create(History,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,true);
-    button(Prev,L"上一页");button(Next,L"下一页");button(NewChat,L"新对话");
+    button(Prev,L"上一页");button(Next,L"下一页");button(NewChat,L"新对话");button(ChatSettings,L"默认设置");
     button(PinChat,L"置顶对话");button(DeleteChat,L"删除当前对话");button(Import,L"导入备份");button(Export,L"导出…");
     create(Header,L"STATIC",L"",SS_NOPREFIX);
     if(!LoadLibraryExW(L"Msftedit.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)) throw Error{"无法加载系统文本控件"};
@@ -774,6 +834,9 @@ int launch(HINSTANCE instance,int show){
         action(SwitchModel,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && from(current(),"model")=="another-model";
+        action(ChatSettings,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && state.at("context").at("rounds")==3 && from(state.at("context"),"prompt")=="简洁\n回答";
         auto fixture=run(path,Json{{"op","send"},{"owner",state.at("owner")},{"text","test question"}}.dump(),
             protect,[](const Text&){},stop,[](const Request&,const Sink& sink,const std::atomic_bool&){
                 sink("data: {\"type\":\"response.output_text.delta\",\"delta\":\"**test answer**\"}\n\n"
@@ -782,6 +845,7 @@ int launch(HINSTANCE instance,int show){
         if(!fixture.contains("chat")) return 7;
         state=std::move(fixture);
         render();
+        saved=saved && value(ChatSettings)=="上下文设置" && state.at("context").at("rounds")==3;
         action(PinChat,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && state.value("pinned",false) && value(PinChat)=="取消置顶";
