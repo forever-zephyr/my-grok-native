@@ -41,5 +41,13 @@ class ClientTest {
         Assert.assertTrue(profiles.getJSONObject(0).getBoolean("ready"))
         Assert.assertFalse(profiles.getJSONObject(1).getBoolean("ready"))
         Assert.assertEquals(1, JSONObject(export).getJSONObject("backup").getJSONArray("accounts").length())
+        val exportCmd = JSONObject().put("op","export").put("password","temporary-test-fixture")
+        val encrypted = b.invoke(path, ("FILE\n" + exportCmd).encodeToByteArray())!!
+        Assert.assertEquals(0, encrypted.first().toInt())
+        val contents = encrypted.decodeToString(1)
+        Assert.assertFalse(contents.contains("Testing"))
+        Assert.assertEquals("my-grok-encrypted", JSONObject(contents).getString("format"))
+        val imported = b.invoke(path, ("LOCKED\ntemporary-test-fixture\n" + contents).encodeToByteArray())!!
+        Assert.assertEquals(4, JSONObject(imported.decodeToString()).getJSONArray("accounts").length())
     }
 }

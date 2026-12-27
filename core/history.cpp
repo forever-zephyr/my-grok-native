@@ -13,7 +13,7 @@ Json favoriteModels(Db& d,const Text& owner) {
     while(favorites.next()) ids.push_back(favorites.get(0));
     return ids;
 }
-Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search) {
+Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,const Text& before) {
     require(search.size()<=256,"搜索内容过长");
     Json accounts=Json::array(), chats=Json::array(), messages=Json::array();
     Query rows(d,"SELECT id,name,model,proxy,secret IS NOT NULL FROM profiles ORDER BY rowid");
@@ -31,15 +31,21 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search) 
     bool more=chats.size()>50;
     if(more) chats.erase(50);
     Text model,title;
+    bool older=false;
     if(!chat.empty()) {
         title=Query(d,"SELECT title FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
         model=Query(d,"SELECT model FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
-        Query history(d,"SELECT q,a,id FROM turns WHERE chat=? ORDER BY id DESC LIMIT 50",{chat});
+        if(!before.empty()){
+            require(before.size()<=20 && before.find_first_not_of("0123456789")==Text::npos);
+            Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,before}).one();
+        }
+        Query history(d,"SELECT q,a,id FROM turns WHERE chat=? AND (?='' OR id<?) ORDER BY id DESC LIMIT 51",
+                      {chat,before,before});
         size_t size=0;
         while(history.next()) {
             auto q=history.get(0), a=history.get(1);
             size+=q.size()+a.size();
-            if(size>2*1024*1024) break;
+            if(messages.size()>=50 || size>2*1024*1024) {older=true;break;}
             messages.push_back({{"q",q},{"a",a},{"id",history.get(2)}});
             auto spans=richText(a);
             if(!spans.empty()) messages.back()["spans"]=std::move(spans);
@@ -48,6 +54,6 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search) 
     }
     return {{"accounts",accounts},{"owner",owner},{"chat",chat},{"chats",chats},{"model",model},
             {"turns",messages},{"more",more},{"page",page},{"search",search},
-            {"title",title},{"favorites",favoriteModels(d,owner)}};
+            {"title",title},{"favorites",favoriteModels(d,owner)},{"older",older},{"before",before}};
 }
 }

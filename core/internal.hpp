@@ -115,7 +115,7 @@ inline Text modelId(const Json& j) {
 }
 Text addChat(Db&,const Text&,const Text&,const Text&);
 void addTurn(Db&,const Text&,const Text&,const Text&);
-Json snapshot(Db&,Text,const Text&,int,const Text& search="");
+Json snapshot(Db&,Text,const Text&,int,const Text& search="",const Text& before="");
 Json favoriteModels(Db&,const Text&);
 Json legacyBackup(const Text&);
 Json encryptBackup(const Json&,const Text&);

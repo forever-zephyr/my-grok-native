@@ -54,6 +54,17 @@ int main(){
     CHECK(db("LOCKED\nincorrect-password\n"+encrypted.dump()).contains("error"));
     CHECK(db(R"({"op":"export"})").dump()==saved);
     CHECK(db("LOCKED\ntemporary-test-fixture\n"+encrypted.dump()).at("accounts").size()==2);
+    Json many=Json::parse(saved);
+    auto& turns=many["accounts"][0]["chats"][0]["turns"];
+    for(int i=1;i<52;++i) turns.push_back({{"q",std::to_string(i)},{"a","answer"}});
+    auto loaded=db("IMPORT\n"+many.dump());
+    Json view={{"op","view"},{"owner",loaded.at("owner")},{"chat",loaded.at("chats")[0]["id"]}};
+    auto latest=db(view.dump());
+    CHECK(latest.at("older")==true && latest["turns"].size()==50);
+    view["before"]=latest["turns"][0]["id"];
+    auto earlier=db(view.dump());
+    CHECK(earlier.at("older")==false && earlier["turns"].size()==2);
+    CHECK(earlier["turns"][1]["q"]=="1" && latest["turns"][0]["q"]=="2");
     std::remove(path);
     std::cout<<"Legacy ZIP import, selected branch and rollback passed\n";
 }

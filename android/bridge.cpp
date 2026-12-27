@@ -40,7 +40,13 @@ Java_dev_mygrok_nativeapp_Bridge_invoke(JNIEnv* e,jobject self,jbyteArray path,j
         auto vault=e->GetMethodID(cls,"vault","(Z[B[B)[B");
         auto delta=e->GetMethodID(cls,"delta","([B)V");
         check(e);
-        auto result=run(read(e,path),read(e,command),[&](bool seal,const Text& owner,const Text& value){
+        auto raw=read(e,command);
+        const bool exporting=raw.rfind("FILE\n",0)==0;
+        if(exporting) {
+            raw.erase(0,5);
+            if(native::Json::parse(raw).value("op","")!="export") return nullptr;
+        }
+        auto result=run(read(e,path),raw,[&](bool seal,const Text& owner,const Text& value){
             auto id=array(e,owner), input=array(e,value);
             auto output=static_cast<jbyteArray>(e->CallObjectMethod(self,vault,jboolean(seal),id,input));
             Text data=read(e,output);
@@ -52,6 +58,9 @@ Java_dev_mygrok_nativeapp_Bridge_invoke(JNIEnv* e,jobject self,jbyteArray path,j
             e->DeleteLocalRef(bytes);
             check(e);
         },cancelled);
+        // The file path returns the original serialized bytes with a success marker.
+        // Avoid rebuilding large backup trees on the managed heap.
+        if(exporting && result.contains("backup")) return array(e,Text(1,'\0')+result.at("backup").dump());
         return array(e,result.dump());
     } catch(...) {
         if(e->ExceptionCheck()) e->ExceptionClear();

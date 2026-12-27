@@ -72,6 +72,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     fun send() = execute(command("send",owner,chat).put("text",draft).put("fork",fork))
     fun history(query: String, page: Int = 0) = execute(command("view", owner, chat)
         .put("history", true).put("search",query).put("page",page))
+    fun readPage(before: String) = execute(command("view",owner,chat).put("before",before))
     fun exportCommand() = when (exportScope) {
         "account" -> command("export",owner)
         "chat" -> command("export",owner,chat)
@@ -129,17 +130,15 @@ class Client(app: Application) : AndroidViewModel(app) {
                             }
                         }
                         buffer.toByteArray()
-                    } else cmd.toString().encodeToByteArray()
-                    val raw = checkNotNull(bridge.invoke(path, bytes)).decodeToString()
-                    val json = JSONObject(raw)
-                    if (op == "export" && json.has("backup")) {
+                    } else if (op == "export") ("FILE\n" + cmd.toString()).encodeToByteArray()
+                    else cmd.toString().encodeToByteArray()
+                    val response = checkNotNull(bridge.invoke(path, bytes))
+                    if (op == "export" && response.firstOrNull() == 0.toByte()) {
                         checkNotNull(resolver.openOutputStream(checkNotNull(uri), "wt")).use {
-                            val content = raw.substringAfter("{\"backup\":").dropLast(1)
-                            check(content.startsWith("{") && content.endsWith("}"))
-                            it.write(content.encodeToByteArray())
+                            it.write(response, 1, response.size - 1)
                         }
-                    }
-                    json
+                        JSONObject()
+                    } else JSONObject(response.decodeToString())
                 }
                 when {
                     result.has("error") -> error = result.getString("error")
@@ -214,7 +213,7 @@ class MainActivity : ComponentActivity() {
     val turns = vm.state.optJSONArray("turns")?.rows().orEmpty()
     val list = rememberLazyListState()
     val sending = vm.busy == "send"
-    LaunchedEffect(vm.chat, turns.size, sending) {
+    LaunchedEffect(vm.chat, turns.size, sending, vm.state.optString("before")) {
         if (turns.isNotEmpty() || sending) list.scrollToItem(if (sending) turns.size else turns.lastIndex)
     }
     Scaffold(modifier = Modifier.imePadding(), topBar = {
@@ -237,6 +236,14 @@ class MainActivity : ComponentActivity() {
                     if(vm.chat.isNotEmpty()) TextButton({vm.panel="title"},enabled=idle) {
                         Text("对话设置")
                     }
+                }
+            }
+            if (!sending && (vm.state.optBoolean("older") || vm.state.optString("before").isNotEmpty())) {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    if (vm.state.optBoolean("older")) TextButton({vm.readPage(turns.first().getString("id"))},
+                        enabled=idle){Text("查看更早消息")}
+                    if (vm.state.optString("before").isNotEmpty()) TextButton({vm.readPage("")},
+                        enabled=idle){Text("回到最新")}
                 }
             }
             if (turns.isEmpty() && !sending) {
@@ -262,7 +269,7 @@ class MainActivity : ComponentActivity() {
             }
             Row(Modifier.padding(vertical = 10.dp),verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(vm.draft,{vm.draft=it},Modifier.weight(1f),enabled=idle,
-                    placeholder={Text("输入消息")},maxLines=6,shape=RoundedCornerShape(22.dp))
+                    placeholder={Text(if(vm.state.optString("before").isNotEmpty()) "发送将继续最新对话" else "输入消息")},maxLines=6,shape=RoundedCornerShape(22.dp))
                 Spacer(Modifier.width(8.dp))
                 if (sending) FilledTonalButton(vm::cancel) { Text("停止") }
                 else Button(vm::send,

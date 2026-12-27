@@ -20,7 +20,7 @@ namespace fs = std::filesystem;
 enum Control {
     Accounts=100, Add, Edit, History, Prev, Next, NewChat, DeleteChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
-    SwitchModel, Favorite, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
+    SwitchModel, Favorite, Earlier, Latest, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
 };
 constexpr UINT Finished=WM_APP+1;
@@ -136,7 +136,13 @@ void layout(){
         place(Header,w-128,19,112,24);
         place(ActiveModel,x,56,right-245,300);place(SwitchModel,w-254,54,68,32);
         place(Favorite,w-180,54,82,32);place(ModelList,w-92,54,76,32);
-        place(Log,x,96,right,h-295);
+        const bool paging=state.value("older",false) || !from(state,"before").empty();
+        ShowWindow(controls[Earlier],paging?SW_SHOW:SW_HIDE);
+        ShowWindow(controls[Latest],paging?SW_SHOW:SW_HIDE);
+        place(Earlier,x,94,148,30);place(Latest,x+156,94,125,30);
+        EnableWindow(controls[Earlier],!busy && state.value("older",false));
+        EnableWindow(controls[Latest],!busy && !from(state,"before").empty());
+        place(Log,x,paging?132:96,right,h-(paging?331:295));
         place(TurnList,x,h-189,right-315,250);
         place(EditTurn,w-324,h-191,67,34);place(Regenerate,w-251,h-191,89,34);
         place(CopyTurn,w-156,h-191,60,34);place(CancelFork,w-90,h-191,74,34);
@@ -304,7 +310,7 @@ void finish(){
             anchor.clear();beforeEdit.clear();set(Draft,"");set(Send,"发送");
         }
         state=std::move(completed);settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();
-        set(Status,operation=="import"?"已追加导入，请核对代理并补填 API Key":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   仅显示最近 50 轮");
+        set(Status,operation=="import"?"已追加导入，请核对代理并补填 API Key":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   普通发送继续最新对话");
         SetFocus(controls[Draft]);
     }
     completed.clear();layout();
@@ -352,6 +358,10 @@ void action(int id,int code){
     auto owner=from(state,"owner"),chat=from(state,"chat");
     int page=state.at("page").get<int>();
     switch(id){
+    case Earlier:case Latest:
+        if(!state["turns"].empty()) begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page},
+            {"search",from(state,"search")},{"before",id==Earlier?from(state["turns"][0],"id"):""}});
+        break;
     case SearchButton:begin({{"op","view"},{"owner",owner},{"chat",chat},{"search",value(SearchText)}});break;
     case RenameTitle:begin({{"op","rename"},{"owner",owner},{"chat",chat},{"title",value(ChatTitle)}});break;
     case ModelList:begin({{"op","models"},{"owner",owner}});break;
@@ -462,6 +472,7 @@ void initialize(){
     create(ActiveModel,L"COMBOBOX",L"",CBS_DROPDOWN|CBS_AUTOHSCROLL|WS_TABSTOP|WS_VSCROLL);
     button(ModelList,L"刷新");button(SwitchModel,L"切换");button(Favorite,L"收藏");
     create(TurnList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP|WS_VSCROLL);
+    button(Earlier,L"查看更早消息");button(Latest,L"回到最新");
     button(EditTurn,L"编辑");button(Regenerate,L"重新生成");button(CopyTurn,L"复制");button(CancelFork,L"取消");
     create(Log,MSFTEDIT_CLASS,L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,true);
     msg(Log,EM_SETLIMITTEXT,5000000);
@@ -540,6 +551,9 @@ int launch(HINSTANCE instance,int show){
         action(SwitchModel,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && from(current(),"model")=="another-model";
+        set(Log,"");
+        append("中文回复","heading");
+        saved=saved && value(Log).find("中文回复")!=Text::npos;
         auto data=run(path,R"({"op":"export"})",protect,{},stop);
         DeleteFileW(db);
         DestroyWindow(win);DeleteObject(font);

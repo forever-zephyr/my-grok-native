@@ -174,7 +174,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             if(!password.empty()) file=encryptBackup(file,password);
             return {{"backup",std::move(file)}};
         }
-        if(op=="view") return snapshot(d,owner,chat,page,j.value("search",""));
+        if(op=="view") return snapshot(d,owner,chat,page,j.value("search",""),j.value("before",""));
         if(op=="send" || op=="models") {
             Request req;
             Text model;
