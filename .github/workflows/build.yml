@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
+        os: [ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -63,7 +63,7 @@ jobs:
         with:
           gradle-version: '8.11.1'
       - run: python tools/sources.py --android
-      - run: sdkmanager "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-36"
+      - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-36"
       - name: Build Android
         run: gradle -p android -Pabi=${{ matrix.abi }} assembleDebug
       - if: matrix.abi == 'arm64-v8a'
