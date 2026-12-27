@@ -87,6 +87,13 @@ void recordResponse(const Json& event,Json& info){
         for(auto& content:out["content"]) if(content.contains("annotations"))
             for(auto& annotation:content["annotations"]) source(info,annotation);
     }
+    if(response.contains("citations") && response["citations"].is_array()){
+        for(const auto& url:response["citations"]){
+            if(!url.is_string() || url.get_ref<const Text&>().size()>2048) continue;
+            source(info,{{"type","url_citation"},{"url",url}});
+            if(info.contains("sources") && info["sources"].size()>=16) break;
+        }
+    }
 }
 Json checkedInfo(const Json& info){
     require(info.is_object() && info.size()<=4 && info.dump().size()<=65536);

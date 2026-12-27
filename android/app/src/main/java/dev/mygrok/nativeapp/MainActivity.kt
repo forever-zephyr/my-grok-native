@@ -138,6 +138,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     fun execute(cmd: JSONObject, uri: Uri? = null) {
         if (busy.isNotEmpty()) return
         val op = cmd.getString("op")
+        val writing = op == "export" || op == "transcript"
         val payload = if(op=="send") files.map { it.data }.toTypedArray() else emptyArray()
         busy = op
         error = ""
@@ -163,10 +164,10 @@ class Client(app: Application) : AndroidViewModel(app) {
                             }
                         }
                         buffer.toByteArray()
-                    } else if (op == "export") ("FILE\n" + cmd.toString()).encodeToByteArray()
+                    } else if (writing) ("FILE\n" + cmd.toString()).encodeToByteArray()
                     else cmd.toString().encodeToByteArray()
                     val response = checkNotNull(bridge.invoke(path, bytes, payload))
-                    if (op == "export" && response.firstOrNull() == 0.toByte()) {
+                    if (writing && response.firstOrNull() == 0.toByte()) {
                         checkNotNull(resolver.openOutputStream(checkNotNull(uri), "wt")).use {
                             it.write(response, 1, response.size - 1)
                         }
@@ -179,6 +180,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                         val ids = result.getJSONArray("models")
                         models = List(ids.length()) { ids.getString(it) }
                     }
+                    op == "transcript" -> { panel = ""; error = "已保存 Markdown 明文对话" }
                     op == "export" -> { panel = ""; error = "已导出，文件不含 API Key" }
                     else -> {
                         val accountChanged = op == "save" || op == "logout" || owner != result.optString("owner")
@@ -239,6 +241,7 @@ class MainActivity : ComponentActivity() {
         else if (uri != null) vm.error = "操作已过期，请重新选择文件"
     }
     val export = rememberLauncherForActivityResult(CreateDocument("application/json"), ::handleFile)
+    val transcript = rememberLauncherForActivityResult(CreateDocument("text/markdown"), ::handleFile)
     val restore = rememberLauncherForActivityResult(OpenDocument(), ::handleFile)
     if (vm.exportScope.isNotEmpty()) {
         val importing = vm.exportScope == "import"
@@ -336,8 +339,17 @@ class MainActivity : ComponentActivity() {
                         OutlinedTextField(title,{title=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("对话标题")})
                         Button({vm.execute(command("rename",vm.owner,vm.chat).put("title",title))},
                             enabled=idle && title.isNotBlank()) { Text("保存标题") }
+                        val pinned = vm.state.optBoolean("pinned")
+                        FilledTonalButton({
+                            vm.execute(command("pin",vm.owner,vm.chat).put("enabled",!pinned))
+                        }, enabled=idle) { Text(if(pinned) "取消置顶" else "置顶对话") }
                         Text("可加密导出对话及代理地址，不含密钥。",style=MaterialTheme.typography.bodySmall)
                         TextButton({vm.exportScope="chat"},enabled=idle){Text("只导出当前对话")}
+                        Text("Markdown 包含所有轮次的问答原文，未加密，无法用于恢复。",style=MaterialTheme.typography.bodySmall)
+                        TextButton({
+                            vm.pendingFile = command("transcript",vm.owner,vm.chat)
+                            transcript.launch("my-grok.md")
+                        },enabled=idle){Text("导出 Markdown 明文")}
                     }
                     "accounts" -> {
                         Text("账号与备份",style=MaterialTheme.typography.headlineSmall)
@@ -366,7 +378,7 @@ class MainActivity : ComponentActivity() {
                         val rows=vm.state.getJSONArray("chats").rows()
                         if(rows.isEmpty()) Text(if(vm.state.optString("search").isEmpty()) "此账号暂无对话" else "没有匹配的对话")
                         rows.forEach { c ->
-                            Entry(c.getString("title"),c.getString("model"),{vm.view(vm.owner,c.getString("id"))},
+                            Entry(c.getString("title"),(if(c.optBoolean("pinned")) "已置顶 · " else "") + c.getString("model"),{vm.view(vm.owner,c.getString("id"))},
                                 "删除",{vm.editing=c;vm.panel="deleteChat"},idle)
                         }
                         val page=vm.state.optInt("page")

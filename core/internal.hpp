@@ -70,6 +70,7 @@ struct Db {
              "CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
              "owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,model TEXT NOT NULL,title TEXT NOT NULL);"
              "CREATE INDEX IF NOT EXISTS by_owner ON chats(owner);"
+             "CREATE TABLE IF NOT EXISTS pinned_chats(chat TEXT PRIMARY KEY NOT NULL REFERENCES chats(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY AUTOINCREMENT,"
              "chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,q TEXT NOT NULL,a TEXT NOT NULL);"
              "CREATE INDEX IF NOT EXISTS by_chat ON turns(chat,id);"
@@ -119,6 +120,7 @@ Text addChat(Db&,const Text&,const Text&,const Text&);
 void addTurn(Db&,const Text&,const Text&,const Text&,const Json& info=Json::object());
 Json snapshot(Db&,Text,const Text&,int,const Text& search="",const Text& before="");
 Json favoriteModels(Db&,const Text&);
+Text transcript(Db&,const Text& owner,const Text& chat);
 Json legacyBackup(const Text&);
 Json encryptBackup(const Json&,const Text&);
 Json decryptBackup(const Json&,const Text&);

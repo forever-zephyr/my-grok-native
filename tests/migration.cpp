@@ -9,9 +9,9 @@ using namespace native::detail;
 
 Text fixture(){
     Db db(":memory:");
-    db.exec("CREATE TABLE ConversationEntity(id TEXT PRIMARY KEY,title TEXT,update_at INTEGER);"
+    db.exec("CREATE TABLE ConversationEntity(id TEXT PRIMARY KEY,title TEXT,update_at INTEGER,is_pinned INTEGER);"
             "CREATE TABLE message_node(conversation_id TEXT,node_index INTEGER,messages TEXT,select_index INTEGER);"
-            "INSERT INTO ConversationEntity VALUES('a','旧版测试',1);");
+            "INSERT INTO ConversationEntity VALUES('a','旧版测试',1,1);");
     auto message=[](Text role,Text text){
         return Json{{"role",role},{"parts",Json::array({{{"type","text"},{"text",text}}})}};
     };
@@ -45,6 +45,7 @@ int main(){
     auto result=db("IMPORT\n"+fixture());
     CHECK(!result.contains("error"));
     CHECK(result.at("accounts").size()==1 && !result["accounts"][0].at("ready").get<bool>());
+    CHECK(result["chats"][0]["pinned"]==true);
     auto saved=db(R"({"op":"export"})").dump();
     CHECK(saved.find("ignored")==Text::npos && saved.find("选中的回复")!=Text::npos);
     CHECK(db("IMPORT\nPKbroken").contains("error"));
@@ -61,7 +62,12 @@ int main(){
     CHECK(!loaded.contains("error") && loaded.at("chats").size()==1);
     Json view={{"op","view"},{"owner",loaded.at("owner")},{"chat",loaded.at("chats")[0]["id"]}};
     auto latest=db(view.dump());
-    CHECK(latest.at("older")==true && latest["turns"].size()==50);
+    CHECK(latest.at("older")==true && latest["turns"].size()==50 && latest.at("pinned")==true);
+    auto exportChat=view;
+    exportChat["op"]="transcript";
+    auto text=db(exportChat.dump()).at("markdown").get<Text>();
+    CHECK(text.find("我的提问")<text.find("选中的回复") && text.find("选中的回复")<text.find("51"));
+    CHECK(text.find("51")!=Text::npos && text.find("ignored")==Text::npos);
     view["before"]=latest["turns"][0]["id"];
     auto earlier=db(view.dump());
     CHECK(earlier.at("older")==false && earlier["turns"].size()==2);

@@ -44,7 +44,8 @@ Java_dev_mygrok_nativeapp_Bridge_dispatch(JNIEnv* e,jobject self,jbyteArray path
         const bool exporting=raw.rfind("FILE\n",0)==0;
         if(exporting) {
             raw.erase(0,5);
-            if(native::Json::parse(raw).value("op","")!="export") return nullptr;
+            const auto op=native::Json::parse(raw).value("op","");
+            if(op!="export" && op!="transcript") return nullptr;
         }
         std::vector<Text> files;
         auto count=e->GetArrayLength(payload);
@@ -72,6 +73,7 @@ Java_dev_mygrok_nativeapp_Bridge_dispatch(JNIEnv* e,jobject self,jbyteArray path
         },cancelled,https,files);
         // The file path returns the original serialized bytes with a success marker.
         // Avoid rebuilding large backup trees on the managed heap.
+        if(exporting && result.contains("markdown")) return array(e,Text(1,'\0')+result.at("markdown").get_ref<const Text&>());
         if(exporting && result.contains("backup")) return array(e,Text(1,'\0')+result.at("backup").dump());
         return array(e,result.dump());
     } catch(...) {

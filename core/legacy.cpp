@@ -65,7 +65,9 @@ Json legacyBackup(const Text& bytes){
                      "('ConversationEntity','message_node') AND upper(sql) NOT LIKE '%VIRTUAL TABLE%'").one()=="2",
             "不支持此版本的旧数据库");
     Json chats=Json::array();
-    Query rows(db,"SELECT c.id,c.title,n.messages,n.select_index FROM ConversationEntity AS c "
+    bool hasPin=Query(db,"SELECT 1 FROM pragma_table_info('ConversationEntity') WHERE name='is_pinned'").next();
+    Query rows(db,Text("SELECT c.id,c.title,n.messages,n.select_index,")+(hasPin?"c.is_pinned":"0")+
+                  " FROM ConversationEntity AS c "
                   "JOIN message_node AS n ON c.id=n.conversation_id ORDER BY c.update_at,c.id,n.node_index");
     Text current,question;
     size_t total=0;
@@ -95,6 +97,7 @@ Json legacyBackup(const Text& bytes){
                 title.resize(n);
             }
             chats.push_back({{"title",title},{"model","grok-4.7"},{"turns",Json::array()}});
+            if(rows.get(4)=="1") chats.back()["pinned"]=true;
             started=true;
         }
         chats.back()["turns"].push_back({{"q",question},{"a",answer}});

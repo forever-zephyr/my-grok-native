@@ -19,9 +19,10 @@ Json backup(Db& d,const Text& owner,const Text& chat) {
         auto favorites=favoriteModels(d,profiles.get(0));
         if(!favorites.empty()) p["favorites"]=std::move(favorites);
         bound(p);
-        Query chats(d,"SELECT id,title,model FROM chats WHERE owner=? AND (?='' OR id=?) ORDER BY rowid",{profiles.get(0),chat,chat});
+        Query chats(d,"SELECT id,title,model,EXISTS(SELECT 1 FROM pinned_chats WHERE chat=chats.id) FROM chats WHERE owner=? AND (?='' OR id=?) ORDER BY rowid",{profiles.get(0),chat,chat});
         while(chats.next()){
             Json chat={{"title",chats.get(1)},{"model",chats.get(2)},{"turns",Json::array()}};
+            if(chats.get(3)=="1") chat["pinned"]=true;
             bound(chat);
             Query turns(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id) FROM turns WHERE chat=? ORDER BY id",{chats.get(0)});
             while(turns.next()){
@@ -74,10 +75,11 @@ Text restore(Db& d,const Json& file) {
                 Query(d,"INSERT INTO favorites(owner,model) VALUES(?,?)",{id,modelId({{"model",m}})}).next();
         }
         for(auto& c:array(p,"chats")){
-            require(c.size()==3);
+            require(c.size()==(c.contains("pinned")?4:3));
             auto model=field(c,"model",128);
             require(model.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos);
             auto chat=addChat(d,id,model,field(c,"title",256));
+            if(c.value("pinned",false)) Query(d,"INSERT INTO pinned_chats(chat) VALUES(?)",{chat}).next();
             for(auto& t:array(c,"turns")){
                 require(t.size()==(t.contains("info")?3:2));
                 addTurn(d,chat,field(t,"q",65536),field(t,"a",1024*1024),checkedInfo(t.value("info",Json::object())));
@@ -175,6 +177,14 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         Text op=field(j,"op",16), owner=j.value("owner",""), chat=j.value("chat","");
         int page=j.value("page",0);
         require(page>=0 && page<=100000 && owner.size()<=32 && chat.size()<=32);
+        if(op=="transcript") {
+            d.exec("BEGIN");
+            auto text=transcript(d,owner,chat);
+            d.exec("COMMIT");
+            Json result;
+            result["markdown"]=std::move(text);
+            return result;
+        }
         if(op=="export") {
             d.exec("BEGIN");
             require(chat.empty() || !owner.empty());
@@ -239,14 +249,15 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 req.body=attachments.payload(j,files,std::move(input),model,q,cancel).dump();
                 if(cancel) throw Error{"已停止，输入已保留"};
                 send(req,[&](const Text& s){stream.feed(s);},cancel);
+                if(cancel) throw Error{"已停止，输入已保留"};
+                stream.feed("\n\n");
+                require(stream.done && !trim(stream.answer).empty(),"响应不完整，未写入历史");
             } catch(...) {
                 if(!attachments.cleanup()) throw Error{"发送未完成，临时文档删除失败，请在官方文件管理中核对"};
                 throw;
             }
             cleanupFailed=!attachments.cleanup();
-            if(cancel) throw Error{"已停止，输入已保留"};
-            stream.feed("\n\n");
-            require(stream.done && !trim(stream.answer).empty(),"响应不完整，未写入历史");
+            if(cancel) throw Error{cleanupFailed?"已停止，临时文档删除失败，请在官方文件管理中核对":"已停止，输入已保留"};
             d.exec("BEGIN IMMEDIATE");
             if(chat.empty()) chat=addChat(d,owner,model,titleFor(q));
             else {
@@ -305,6 +316,10 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             } else if(op=="import") {
                 require(j.at("backup").dump().size()<=MaxFile);
                 owner=restore(d,j.at("backup")); chat.clear();
+            } else if(op=="pin") {
+                Query(d,"SELECT id FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
+                if(j.at("enabled").get<bool>()) Query(d,"INSERT OR IGNORE INTO pinned_chats(chat) VALUES(?)",{chat}).next();
+                else Query(d,"DELETE FROM pinned_chats WHERE chat=?",{chat}).next();
             } else if(op=="rename") {
                 auto title=trim(field(j,"title",256));
                 require(title.find_first_of("\r\n\t")==Text::npos,"标题不能换行");

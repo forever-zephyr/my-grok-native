@@ -92,6 +92,14 @@ int main() {
     CHECK(exec({{"op","switchModel"},{"owner",owner},{"chat",branch["chat"]},{"model","next"}}).at("model")=="next");
     CHECK(exec({{"op","favorite"},{"owner",owner},{"model","next"},{"enabled",true}}).at("favorites").size()==1);
     CHECK(exec({{"op","view"},{"owner",other}}).at("favorites").empty());
+    CHECK(exec({{"op","pin"},{"owner",other},{"chat",q["chat"]},{"enabled",true}}).contains("error"));
+    auto pinned=exec({{"op","pin"},{"owner",owner},{"chat",q["chat"]},{"enabled",true}});
+    CHECK(pinned.at("pinned")==true && pinned["chats"][0]["id"]==q["chat"]);
+    CHECK(exec({{"op","pin"},{"owner",owner},{"chat",q["chat"]},{"enabled",false}}).at("pinned")==false);
+    CHECK(exec({{"op","transcript"},{"owner",other},{"chat",branch["chat"]}}).contains("error"));
+    auto text=exec({{"op","transcript"},{"owner",owner},{"chat",branch["chat"]}}).at("markdown").get<Text>();
+    CHECK(text.find("# 新标题")==0 && text.find("changed")!=Text::npos && text.find("second")==Text::npos);
+    CHECK(text.find("KEY_A")==Text::npos && text.find("localhost")==Text::npos && text.find("password-fixture")==Text::npos);
     auto part=exec({{"op","export"},{"owner",owner},{"chat",branch["chat"]}}).at("backup");
     CHECK(part["accounts"].size()==1 && part["accounts"][0]["chats"].size()==1);
     CHECK(part["accounts"][0]["favorites"][0]=="next");

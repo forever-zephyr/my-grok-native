@@ -14,6 +14,17 @@ Json favoriteModels(Db& d,const Text& owner) {
     while(favorites.next()) ids.push_back(favorites.get(0));
     return ids;
 }
+Text transcript(Db& d,const Text& owner,const Text& chat) {
+    auto title=Query(d,"SELECT title FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
+    Text markdown="# "+title+"\n\n";
+    Query turns(d,"SELECT q,a FROM turns WHERE chat=? ORDER BY id",{chat});
+    while(turns.next()){
+        auto q=turns.get(0),a=turns.get(1);
+        require(markdown.size()+q.size()+a.size()+48<=MaxFile,"对话超过 16 MiB 导出上限");
+        markdown+="## 我\n\n"+q+"\n\n## Grok\n\n"+a+"\n\n";
+    }
+    return markdown;
+}
 Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,const Text& before) {
     require(search.size()<=256,"搜索内容过长");
     Json accounts=Json::array(), chats=Json::array(), messages=Json::array();
@@ -24,16 +35,17 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
                             {"proxy",rows.get(3)},{"ready",rows.get(4)=="1"}});
     }
     if (!owner.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
-    Query list(d,"SELECT id,title,model FROM chats WHERE owner=? AND "
+    Query list(d,"SELECT id,title,model,EXISTS(SELECT 1 FROM pinned_chats WHERE chat=chats.id) AS pinned FROM chats WHERE owner=? AND "
                  "(?='' OR instr(lower(title),lower(?)) OR EXISTS (SELECT 1 FROM turns t WHERE t.chat=chats.id "
-                 "AND (instr(lower(t.q),lower(?)) OR instr(lower(t.a),lower(?))))) ORDER BY "
+                 "AND (instr(lower(t.q),lower(?)) OR instr(lower(t.a),lower(?))))) ORDER BY pinned DESC,"
                  "(SELECT max(id) FROM turns WHERE chat=chats.id) DESC LIMIT 51 OFFSET ?",{owner,search,search,search,search,std::to_string(page*50)});
-    while(list.next()) chats.push_back({{"id",list.get(0)},{"title",list.get(1)},{"model",list.get(2)}});
+    while(list.next()) chats.push_back({{"id",list.get(0)},{"title",list.get(1)},{"model",list.get(2)},{"pinned",list.get(3)=="1"}});
     bool more=chats.size()>50;
     if(more) chats.erase(50);
     Text model,title;
-    bool older=false;
+    bool older=false,pinned=false;
     if(!chat.empty()) {
+        pinned=Query(d,"SELECT 1 FROM pinned_chats WHERE chat=?",{chat}).next();
         title=Query(d,"SELECT title FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
         model=Query(d,"SELECT model FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
         if(!before.empty()){
@@ -56,6 +68,6 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
     }
     return {{"accounts",accounts},{"owner",owner},{"chat",chat},{"chats",chats},{"model",model},
             {"turns",messages},{"more",more},{"page",page},{"search",search},
-            {"title",title},{"favorites",favoriteModels(d,owner)},{"older",older},{"before",before}};
+            {"title",title},{"pinned",pinned},{"favorites",favoriteModels(d,owner)},{"older",older},{"before",before}};
 }
 }

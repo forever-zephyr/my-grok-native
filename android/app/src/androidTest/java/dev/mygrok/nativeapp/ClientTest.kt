@@ -60,5 +60,16 @@ class ClientTest {
         Assert.assertEquals("my-grok-encrypted", JSONObject(contents).getString("format"))
         val imported = b.invoke(path, ("LOCKED\ntemporary-test-fixture\n" + contents).encodeToByteArray())!!
         Assert.assertEquals(4, JSONObject(imported.decodeToString()).getJSONArray("accounts").length())
+        val chat = JSONObject("""{"title":"Notes","model":"model-new","turns":[{"q":"question","a":"**answer**"}]}""")
+        profile.getJSONArray("chats").put(chat)
+        val withChat = JSONObject(b.invoke(path, ("IMPORT\n" + file).encodeToByteArray())!!.decodeToString())
+        val pin = command("pin",withChat.getString("owner"),withChat.getJSONArray("chats").getJSONObject(0).getString("id"))
+            .put("enabled",true)
+        val pinned = JSONObject(b.invoke(path,pin.toString().encodeToByteArray())!!.decodeToString())
+        Assert.assertTrue(pinned.getBoolean("pinned"))
+        val transcript = command("transcript",pinned.getString("owner"),pinned.getString("chat"))
+        val md = b.invoke(path,("FILE\n" + transcript).encodeToByteArray())!!
+        Assert.assertEquals(0,md.first().toInt())
+        Assert.assertEquals("# Notes\n\n## 我\n\nquestion\n\n## Grok\n\n**answer**\n\n",md.decodeToString(1))
     }
 }

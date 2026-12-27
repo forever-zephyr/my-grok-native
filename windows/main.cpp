@@ -19,7 +19,7 @@ using namespace native;
 using Wide = std::wstring;
 namespace fs = std::filesystem;
 enum Control {
-    Accounts=100, Add, Edit, History, Prev, Next, NewChat, DeleteChat, Import, Export,
+    Accounts=100, Add, Edit, History, Prev, Next, NewChat, DeleteChat, PinChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
     SwitchModel, Favorite, Earlier, Latest, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
@@ -144,7 +144,7 @@ void layout(){
         place(SearchText,14,147,182,30);place(SearchButton,202,146,60,32);
         place(History,14,185,side,h-359);
         place(Prev,14,h-166,120,32);place(Next,142,h-166,120,32);
-        place(DeleteChat,14,h-128,side,32);
+        place(PinChat,14,h-128,120,32);place(DeleteChat,142,h-128,120,32);
         place(Import,14,h-82,120,34);place(Export,142,h-82,120,34);
         int right=w-x-16;
         place(ChatTitle,x,15,right-204,30);place(RenameTitle,w-214,14,78,32);
@@ -165,7 +165,7 @@ void layout(){
         place(CopyTurn,w-156,h-191,60,34);place(CancelFork,w-90,h-191,74,34);
         place(Draft,x,h-138,w-x-120,90);place(Send,w-108,h-138,92,90);
         bool any=!from(state,"owner").empty();
-        for(int id:{ChatTitle,RenameTitle,TurnList,EditTurn,Regenerate,CopyTurn,ReadAloud})
+        for(int id:{PinChat,ChatTitle,RenameTitle,TurnList,EditTurn,Regenerate,CopyTurn,ReadAloud})
             EnableWindow(controls[id],!busy && !from(state,"chat").empty());
         EnableWindow(controls[CancelFork],!busy && !anchor.empty());
         EnableWindow(controls[ModelList],any && (!busy || operation=="models"));
@@ -214,7 +214,7 @@ void render(){
         if(p.at("id")==state.at("owner")) msg(Accounts,CB_SETCURSEL,idx);
     }
     for(auto& c:state.at("chats")){
-        auto title=wide(from(c,"title"));
+        auto title=wide((c.value("pinned",false)?"[置顶] ":"")+from(c,"title"));
         auto idx=msg(History,LB_ADDSTRING,0,(LPARAM)title.c_str());
         if(c.at("id")==state.at("chat")) msg(History,LB_SETCURSEL,idx);
     }
@@ -223,6 +223,7 @@ void render(){
     Text model=from(state,"model");
     if(model.empty()) model=from(p,"model");
     set(Header,p.empty()?"My Grok":(from(p,"proxy").empty()?"直连":"独立代理"));
+    set(PinChat,state.value("pinned",false)?"取消置顶":"置顶对话");
     set(ChatTitle,from(state,"chat").empty()?"新对话":from(state,"title"));
     set(SearchText,from(state,"search"));
     populateModels(model);
@@ -268,11 +269,12 @@ void editor(bool existing){
     set(Status,"模型列表使用已保存的密钥及代理获取");
     layout();SetFocus(controls[Name]);
 }
-fs::path choose(bool save){
+fs::path choose(bool save,bool markdown=false){
     wchar_t buf[32768]=L"my-grok.json";
+    if(markdown) lstrcpyW(buf,L"my-grok.md");
     OPENFILENAMEW dialog{sizeof(dialog)};
-    dialog.hwndOwner=win;dialog.lpstrFilter=save?L"JSON 文件\0*.json\0\0":L"备份文件\0*.json;*.zip\0\0";dialog.lpstrFile=buf;
-    dialog.nMaxFile=32768;dialog.lpstrDefExt=L"json";
+    dialog.hwndOwner=win;dialog.lpstrFilter=markdown?L"Markdown 文件\0*.md\0\0":save?L"JSON 文件\0*.json\0\0":L"备份文件\0*.json;*.zip\0\0";dialog.lpstrFile=buf;
+    dialog.nMaxFile=32768;dialog.lpstrDefExt=markdown?L"md":L"json";
     dialog.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
     return (save?GetSaveFileNameW(&dialog):GetOpenFileNameW(&dialog))?fs::path(buf):fs::path{};
 }
@@ -313,6 +315,8 @@ void begin(Json cmd,fs::path file={}){
                 raw=(password.empty()?"IMPORT\n":"LOCKED\n"+password+"\n")+bytes;
             }
             completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop,https,media::read(paths));
+            if(operation=="transcript" && completed.contains("markdown"))
+                writeBackup(file,completed.at("markdown").get_ref<const Text&>());
             if(operation=="export" && completed.contains("backup")) writeBackup(file,completed.at("backup").dump());
         }catch(const Error& ex){completed={{"error",ex.message}};}
          catch(...){completed={{"error","无法完成操作，请检查文件和权限"}};}
@@ -335,6 +339,7 @@ void finish(){
         } else populateModels(value(ActiveModel));
         set(Status,"已加载可用模型，可输入关键词筛选");
     }else if(operation=="export") set(Status,"备份已保存，不含 API Key");
+    else if(operation=="transcript") set(Status,"已保存 Markdown 明文对话");
     else{
         bool accountChanged=operation=="save" || operation=="logout" || completed.at("owner")!=state.at("owner");
         if(accountChanged) catalog=Json::array();
@@ -362,7 +367,7 @@ INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
         SetWindowLongPtrW(dialog,DWLP_USER,lp);
         auto& request=*reinterpret_cast<BackupPrompt*>(lp);
         SetDlgItemTextW(dialog,501,request.save?
-            L"输入至少 12 字节的密码即可加密。留空将导出明文，请妥善保管。忘记密码无法恢复。":
+            L"备份含对话和代理地址。密码至少 12 字节，遗忘无法找回。留空将导出明文。":
             L"加密备份请填写密码。普通 JSON 或旧版 ZIP 请留空。");
         for(int id:{502,504}) SendDlgItemMessageW(dialog,id,EM_SETLIMITTEXT,256,0);
         if(!request.save) for(int id:{503,504}) ShowWindow(GetDlgItem(dialog,id),SW_HIDE);
@@ -486,17 +491,26 @@ void action(int id,int code){
         break;
     case Import:case Export:{
         bool save=id==Export;
-        if(!confirm(save?L"备份含对话及代理地址，不含 API Key 和代理密码。可选密码加密，继续保存？":L"导入会追加账号。旧版 ZIP 仅迁移当前分支的文本问答。补填密钥前请核对代理。继续？")) break;
+        if(!save && !confirm(L"导入会追加账号。旧版 ZIP 仅迁移当前分支的文本问答。补填密钥前请核对代理。继续？")) break;
         int scope=1;
         if(save){
             HMENU choices=CreatePopupMenu();
             AppendMenuW(choices,MF_STRING,1,L"全部账号");
             AppendMenuW(choices,MF_STRING,2,L"当前账号");
-            if(!chat.empty()) AppendMenuW(choices,MF_STRING,3,L"当前对话");
+            if(!chat.empty()){
+                AppendMenuW(choices,MF_STRING,3,L"当前对话备份");
+                AppendMenuW(choices,MF_STRING,4,L"当前对话 · Markdown 明文");
+            }
             RECT r{};GetWindowRect(controls[Export],&r);
             scope=TrackPopupMenu(choices,TPM_RETURNCMD|TPM_NONOTIFY,r.left,r.bottom,0,win,nullptr);
             DestroyMenu(choices);
             if(!scope) break;
+        }
+        if(scope==4){
+            if(!confirm(L"导出全部轮次的标题与问答原文？Markdown 文件未加密，无法用于恢复。")) break;
+            auto file=choose(true,true);
+            if(!file.empty()) begin({{"op","transcript"},{"owner",owner},{"chat",chat}},file);
+            break;
         }
         BackupPrompt prompt{save,{}};
         if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(500),win,passwordDialog,(LPARAM)&prompt)!=IDOK) break;
@@ -517,6 +531,8 @@ void action(int id,int code){
         } break;
     case Prev:case Next:begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page+(id==Prev?-1:1)},{"search",from(state,"search")}});break;
     case NewChat:begin({{"op","view"},{"owner",owner}});break;
+    case PinChat:
+        begin({{"op","pin"},{"owner",owner},{"chat",chat},{"enabled",!state.value("pinned",false)}});break;
     case DeleteChat:
         if(confirm(L"永久删除当前对话？")) begin({{"op","deleteChat"},{"owner",owner},{"chat",chat}});
         break;
@@ -545,7 +561,7 @@ void initialize(){
     button(Add,L"添加账号");button(Edit,L"编辑账号");
     create(History,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,true);
     button(Prev,L"上一页");button(Next,L"下一页");button(NewChat,L"新对话");
-    button(DeleteChat,L"删除当前对话");button(Import,L"导入备份");button(Export,L"导出…");
+    button(PinChat,L"置顶对话");button(DeleteChat,L"删除当前对话");button(Import,L"导入备份");button(Export,L"导出…");
     create(Header,L"STATIC",L"",SS_NOPREFIX);
     if(!LoadLibraryExW(L"Msftedit.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)) throw Error{"无法加载系统文本控件"};
     create(SearchText,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,true);
@@ -661,6 +677,23 @@ int launch(HINSTANCE instance,int show){
         action(SwitchModel,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && from(current(),"model")=="another-model";
+        auto fixture=run(path,Json{{"op","send"},{"owner",state.at("owner")},{"text","test question"}}.dump(),
+            protect,[](const Text&){},stop,[](const Request&,const Sink& sink,const std::atomic_bool&){
+                sink("data: {\"type\":\"response.output_text.delta\",\"delta\":\"**test answer**\"}\n\n"
+                     "data: {\"type\":\"response.completed\"}\n\n");
+            });
+        if(!fixture.contains("chat")) return 7;
+        state=std::move(fixture);
+        render();
+        action(PinChat,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && state.value("pinned",false) && value(PinChat)=="取消置顶";
+        auto output=fs::path(Wide(db)+L".md");
+        begin({{"op","transcript"},{"owner",state.at("owner")},{"chat",state.at("chat")}},output);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        auto exported=media::read({output});
+        DeleteFileW(output.c_str());
+        saved=saved && exported[0].find("**test answer**")!=Text::npos;
         enabledTools.insert("web_search");
         attachments.emplace_back(db);
         mediaLabels();
