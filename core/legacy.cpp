@@ -1,4 +1,5 @@
-#include "internal.hpp"
+#include "versions.hpp"
+#include <map>
 #include <miniz.h>
 #include <cstring>
 
@@ -6,6 +7,19 @@ namespace native::detail {
 namespace {
 struct Archive {
     mz_zip_archive zip{};
+    std::map<Text,int> uploads;
+    size_t remaining=MaxAttachments;
+    void recover(Json& file,const Text& name){
+        auto found=uploads.find(name);
+        if(found==uploads.end() || found->second<0) return;
+        mz_zip_archive_file_stat info{};
+        if(!mz_zip_reader_file_stat(&zip,found->second,&info) || !info.m_uncomp_size ||
+           info.m_uncomp_size>remaining || info.m_is_encrypted || info.m_is_directory) return;
+        remaining-=size_t(info.m_uncomp_size);
+        Text bytes(size_t(info.m_uncomp_size),'\0');
+        if(mz_zip_reader_extract_to_mem(&zip,found->second,bytes.data(),bytes.size(),0))
+            file["data"]=encodeFile(bytes);
+    }
     explicit Archive(const Text& bytes) {
         require(mz_zip_reader_init_mem(&zip,bytes.data(),bytes.size(),0)!=0,"无法读取 ZIP 备份");
     }
@@ -21,6 +35,11 @@ struct Archive {
             Text name=info.m_filename;
             if(name=="rikka_hub-wal" || name=="rikka_hub.db-wal")
                 require(info.m_uncomp_size==0,"备份含独立 WAL，请在旧版重新导出完整快照");
+            if(name.rfind("upload/",0)==0 && name.size()<=187 &&
+               mz_zip_reader_get_filename(&zip,i,nullptr,0)==name.size()+1){
+                auto entry=uploads.emplace(name.substr(7),i);
+                if(!entry.second) entry.first->second=-1;
+            }
             if(name!="rikka_hub.db") continue;
             require(index<0 && info.m_uncomp_size>=100 && info.m_uncomp_size<=32*1024*1024,
                     "需要唯一且不超过 32 MiB 的旧版数据库");
@@ -37,21 +56,64 @@ struct Archive {
     }
 };
 
-Text visibleText(const Json& message){
-    Text text;
-    for(auto& part:message.at("parts")){
-        if(part.value("type","")!="text") continue;
-        if(!text.empty()) text+='\n';
-        text+=part.at("text").get_ref<const Text&>();
-    }
-    return trim(text);
+// Map only app-local upload URIs to exact top-level archive members. Never
+// resolve a device path, follow an external URL, or use the label as a path.
+Text uploadName(const Json& part){
+    if(!part.contains("url") || !part["url"].is_string()) return {};
+    const auto& url=part["url"].get_ref<const Text&>();
+    auto at=url.rfind("/files/upload/");
+    if(url.rfind("file:///",0)!=0 || at==Text::npos || url.size()>1024 ||
+       url.find("/../")!=Text::npos || url.find("/./")!=Text::npos) return {};
+    auto name=url.substr(at+14);
+    if(name.find_first_not_of(Text(alphabet)+"-_.")!=Text::npos || !supportedName(name)) return {};
+    return name;
 }
+Json message(const Json& msg,Archive& zip,bool originals){
+    Json item=Json::object();
+    Text text;
+    for(const auto& part:msg.at("parts")){
+        auto type=part.value("type","");
+        if(type=="text"){
+            if(!text.empty()) text+='\n';
+            text+=part.at("text").get_ref<const Text&>();
+        }else if(type=="document" || type=="image" || type=="audio" || type=="video"){
+            auto name=uploadName(part);
+            auto label=part.value("fileName","");
+            if(!supportedName(label) || (!name.empty() && label.substr(label.rfind('.'))!=name.substr(name.rfind('.'))))
+                label=name;
+            if(label.empty()) continue;
+            require(!item.contains("files") || item["files"].size()<32,"单条旧消息附件超过 32 个");
+            Json file={{"name",label}};
+            if(originals && !name.empty()) zip.recover(file,name);
+            item["files"].push_back(std::move(file));
+        }
+    }
+    if(trim(text).empty()){
+        if(!item.contains("files")) return nullptr;
+        text="［仅附件］";
+    }
+    item["text"]=std::move(text);
+    return item;
+}
+struct Node {
+    Json items=Json::array();
+    int selected=-1;
+    void store(Json& turn,const char* side){
+        auto& current=items.at(selected);
+        turn[side]=std::move(current["text"]);
+        current.erase("text");
+        if(items.size()>1 || current.contains("files")){
+            auto& v=turn["versions"][side];
+            v["selected"]=selected;
+            v["items"]=std::move(items);
+        }
+    }
+};
 }
 
-// Convert only complete pairs from the selected branch. No archive path is written
-// to disk, and settings.json, credentials, tool output and attachments are ignored.
-Json legacyBackup(const Text& bytes){
-    Text data=Archive(bytes).snapshot();
+Json legacyBackup(const Text& bytes,ImportStats& stats){
+    Archive archive(bytes);
+    Text data=archive.snapshot();
     int budget=20000;
     Db db(":memory:");
     auto raw=db.db.get();
@@ -70,25 +132,42 @@ Json legacyBackup(const Text& bytes){
                   " FROM ConversationEntity AS c "
                   "JOIN message_node AS n ON c.id=n.conversation_id ORDER BY c.update_at,c.id,n.node_index";
     Query rows(db,sql.c_str());
-    Text current,question;
+    Text current;
+    Node question;
     size_t total=0;
     bool started=false;
     while(rows.next()){
         auto id=rows.get(0);
         require(!id.empty());
-        if(id!=current){current=id;question.clear();started=false;}
+        if(id!=current){
+            stats.skipped+=question.items.size();
+            current=id;question=Node{};started=false;
+        }
         auto list=parse(rows.get(2));
         require(list.is_array());
         auto selected=sqlite3_column_int(rows.stmt.get(),3);
         require(selected>=0 && size_t(selected)<list.size());
-        auto& msg=list.at(selected);
-        auto role=msg.value("role","");
-        if(role=="user"){question=visibleText(msg);continue;}
-        if(role!="assistant" || question.empty()) continue;
-        auto answer=visibleText(msg);
-        if(answer.empty()) continue;
-        total+=question.size()+answer.size();
-        require(total<=MaxFile,"旧版文本超过导入上限");
+        const auto role=list.at(selected).value("role","");
+        if(role!="user" && role!="assistant") continue;
+        require(list.size()<=256,"单条旧消息超过 256 个版本");
+        Node node;
+        for(size_t i=0;i<list.size();++i){
+            if(list[i].value("role","")!=role){++stats.skipped;continue;}
+            auto item=message(list[i],archive,stats.originals);
+            if(item.is_null()){++stats.skipped;continue;}
+            total+=item.dump().size();
+            require(total<=MaxFile,"旧版内容超过 16 MiB，请取消恢复附件或拆分备份");
+            if(int(i)==selected) node.selected=int(node.items.size());
+            node.items.push_back(std::move(item));
+        }
+        if(node.selected<0 && !node.items.empty()) node.selected=0;
+        if(role=="user"){
+            stats.skipped+=question.items.size();
+            question=std::move(node);
+            continue;
+        }
+        if(node.items.empty()) continue;
+        if(question.items.empty()){stats.skipped+=node.items.size();continue;}
         if(!started){
             auto title=trim(rows.get(1));
             if(title.empty()) title="旧版对话";
@@ -101,10 +180,14 @@ Json legacyBackup(const Text& bytes){
             if(rows.get(4)=="1") chats.back()["pinned"]=true;
             started=true;
         }
-        chats.back()["turns"].push_back({{"q",question},{"a",answer}});
-        question.clear();
+        Json turn=Json::object();
+        question.store(turn,"q");
+        node.store(turn,"a");
+        chats.back()["turns"].push_back(std::move(turn));
+        question=Node{};
     }
-    require(!chats.empty(),"未发现完整的文本问答");
+    stats.skipped+=question.items.size();
+    require(!chats.empty(),"未发现可迁移的完整问答");
     Json account={{"name","旧版 My Grok"},{"model","grok-4.7"},{"proxy",""},{"chats",std::move(chats)}};
     return {{"format","my-grok-native"},{"version",1},{"accounts",Json::array({std::move(account)})}};
 }

@@ -71,6 +71,7 @@ void source(Json& info,const Json& item){
     else if(sources.empty()) info.erase("sources");
 }
 }
+Text encodeFile(const Text& data){return base64(data);}
 void recordResponse(const Json& event,Json& info){
     if(event.contains("annotation")) source(info,event["annotation"]);
     if(!event.contains("response") || !event["response"].is_object()) return;

@@ -61,7 +61,7 @@ struct Db {
         db.reset(raw);
         require(rc==SQLITE_OK,"无法打开本地数据库");
         sqlite3_busy_timeout(raw,3000);
-        sqlite3_limit(raw,SQLITE_LIMIT_LENGTH,2*1024*1024);
+        sqlite3_limit(raw,SQLITE_LIMIT_LENGTH,path==":memory:"?2*1024*1024:MaxAttachments+4096);
         exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;"
              "CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
              "name TEXT UNIQUE NOT NULL,model TEXT NOT NULL,proxy TEXT NOT NULL,secret BLOB);"
@@ -75,7 +75,12 @@ struct Db {
              "chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,q TEXT NOT NULL,a TEXT NOT NULL);"
              "CREATE INDEX IF NOT EXISTS by_chat ON turns(chat,id);"
              "CREATE TABLE IF NOT EXISTS turn_info(turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,"
-             "info TEXT NOT NULL);");
+             "info TEXT NOT NULL);"
+             "CREATE TABLE IF NOT EXISTS variants(turn INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,"
+             "side TEXT NOT NULL,pos INTEGER NOT NULL,active INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(turn,side,pos));"
+             "CREATE TABLE IF NOT EXISTS recovered(turn INTEGER NOT NULL,side TEXT NOT NULL,pos INTEGER NOT NULL,"
+             "num INTEGER NOT NULL,name TEXT NOT NULL,content BLOB,PRIMARY KEY(turn,side,pos,num),"
+             "FOREIGN KEY(turn,side,pos) REFERENCES variants(turn,side,pos) ON DELETE CASCADE);");
     }
     void exec(const char* sql) {
         require(sqlite3_exec(db.get(),sql,nullptr,nullptr,nullptr)==SQLITE_OK,"数据库操作失败，请检查存储空间");
@@ -117,11 +122,10 @@ inline Text modelId(const Json& j) {
     return id;
 }
 Text addChat(Db&,const Text&,const Text&,const Text&);
-void addTurn(Db&,const Text&,const Text&,const Text&,const Json& info=Json::object());
+Text addTurn(Db&,const Text&,const Text&,const Text&,const Json& info=Json::object());
 Json snapshot(Db&,Text,const Text&,int,const Text& search="",const Text& before="");
 Json favoriteModels(Db&,const Text&);
 Text transcript(Db&,const Text& owner,const Text& chat);
-Json legacyBackup(const Text&);
 Json encryptBackup(const Json&,const Text&);
 Json decryptBackup(const Json&,const Text&);
 }

@@ -1,12 +1,14 @@
-#include "internal.hpp"
+#include "versions.hpp"
 
 namespace native::detail {
 Text addChat(Db& d, const Text& owner, const Text& model, const Text& title) {
     return Query(d,"INSERT INTO chats(owner,model,title) VALUES(?,?,?) RETURNING id",{owner,model,title}).one();
 }
-void addTurn(Db& d, const Text& chat, const Text& q, const Text& a,const Json& info) {
+Text addTurn(Db& d, const Text& chat, const Text& q, const Text& a,const Json& info) {
     Query(d,"INSERT INTO turns(chat,q,a) VALUES(?,?,?)",{chat,q,a}).next();
+    auto turn=std::to_string(sqlite3_last_insert_rowid(d.db.get()));
     if(!info.empty()) Query(d,"INSERT INTO turn_info(turn,info) VALUES(last_insert_rowid(),?)",{info.dump()}).next();
+    return turn;
 }
 Json favoriteModels(Db& d,const Text& owner) {
     Json ids=Json::array();
@@ -61,6 +63,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
             if(messages.size()>=50 || size>2*1024*1024) {older=true;break;}
             messages.push_back({{"q",q},{"a",a},{"id",history.get(2)}});
             if(!history.get(3).empty()) messages.back()["info"]=parse(history.get(3));
+            describeVersions(d,history.get(2),messages.back());
             auto spans=richText(a);
             if(!spans.empty()) messages.back()["spans"]=std::move(spans);
         }

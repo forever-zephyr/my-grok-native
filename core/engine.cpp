@@ -1,12 +1,14 @@
 #include "internal.hpp"
 #include "inputs.hpp"
+#include "versions.hpp"
 
 namespace native {
 namespace detail {
 Text addProfile(Db& d, const Profile& p) {
     return Query(d,"INSERT INTO profiles(name,model,proxy) VALUES(?,?,?) RETURNING id",{p.name,p.model,p.proxy}).one();
 }
-Json backup(Db& d,const Text& owner,const Text& chat) {
+Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
+    size_t bytes=0;
     Json accounts=Json::array();
     size_t cost=0;
     auto bound=[&](const Json& item){
@@ -24,10 +26,11 @@ Json backup(Db& d,const Text& owner,const Text& chat) {
             Json chat={{"title",chats.get(1)},{"model",chats.get(2)},{"turns",Json::array()}};
             if(chats.get(3)=="1") chat["pinned"]=true;
             bound(chat);
-            Query turns(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id) FROM turns WHERE chat=? ORDER BY id",{chats.get(0)});
+            Query turns(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id),id FROM turns WHERE chat=? ORDER BY id",{chats.get(0)});
             while(turns.next()){
                 Json t={{"q",turns.get(0)},{"a",turns.get(1)}};
                 if(!turns.get(2).empty()) t["info"]=parse(turns.get(2));
+                exportVersions(d,turns.get(3),t,originals,bytes);
                 bound(t);
                 chat["turns"].push_back(std::move(t));
             }
@@ -47,7 +50,7 @@ const Json& array(const Json& j,const char* name) {
     require(a.is_array());
     return a;
 }
-Text restore(Db& d,const Json& file) {
+Text restore(Db& d,const Json& file,ImportStats& stats) {
     require(file.size()==3 && file.at("format")=="my-grok-native" && file.at("version")==1,"无法识别备份版本");
     Text first;
     auto& profiles=array(file,"accounts");
@@ -81,8 +84,9 @@ Text restore(Db& d,const Json& file) {
             auto chat=addChat(d,id,model,field(c,"title",256));
             if(c.value("pinned",false)) Query(d,"INSERT INTO pinned_chats(chat) VALUES(?)",{chat}).next();
             for(auto& t:array(c,"turns")){
-                require(t.size()==(t.contains("info")?3:2));
-                addTurn(d,chat,field(t,"q",65536),field(t,"a",1024*1024),checkedInfo(t.value("info",Json::object())));
+                require(t.size()==2+size_t(t.contains("info"))+size_t(t.contains("versions")));
+                auto turn=addTurn(d,chat,field(t,"q",65536),field(t,"a",1024*1024),checkedInfo(t.value("info",Json::object())));
+                restoreVersions(d,turn,t,stats);
             }
         }
     }
@@ -158,10 +162,12 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         bool cleanupFailed=false;
         // A file is always a single JSON value. It cannot supply command fields.
         Json j;
-        if(command.rfind("IMPORT\n",0)==0 || command.rfind("LOCKED\n",0)==0) {
+        ImportStats stats;
+        stats.originals=command.rfind("MEDIA!\n",0)==0;
+        if(stats.originals || command.rfind("IMPORT\n",0)==0 || command.rfind("LOCKED\n",0)==0) {
             Text password;
             size_t offset=7;
-            if(command[0]=='L'){
+            if(stats.originals || command[0]=='L'){
                 auto end=command.find('\n',offset);
                 require(end!=Text::npos && end-offset<=256);
                 password=command.substr(offset,end-offset);
@@ -169,14 +175,26 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             }
             require(command.size()-offset<=MaxFile);
             const auto bytes=command.substr(offset);
-            auto file=bytes.rfind("PK",0)==0?legacyBackup(bytes):parse(bytes);
+            bool legacy=bytes.rfind("PK",0)==0;
+            auto file=legacy?legacyBackup(bytes,stats):parse(bytes);
             if(file.value("format","")=="my-grok-encrypted") file=decryptBackup(file,password);
-            else require(password.empty(),"普通备份无需密码，请清空密码再导入");
+            else {
+                require(password.empty(),"普通备份无需密码，请清空密码再导入");
+                if(!legacy) stats.originals=false;
+            }
             j={{"op","import"},{"backup",std::move(file)}};
         } else j=parse(command);
         Text op=field(j,"op",16), owner=j.value("owner",""), chat=j.value("chat","");
         int page=j.value("page",0);
         require(page>=0 && page<=100000 && owner.size()<=32 && chat.size()<=32);
+        if(op=="attachment"){
+            d.exec("BEGIN");
+            auto bytes=recoveredFile(d,j);
+            d.exec("COMMIT");
+            Json result;
+            result["bytes"]=Json::binary(std::vector<uint8_t>(bytes.begin(),bytes.end()));
+            return result;
+        }
         if(op=="transcript") {
             d.exec("BEGIN");
             auto text=transcript(d,owner,chat);
@@ -188,9 +206,11 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         if(op=="export") {
             d.exec("BEGIN");
             require(chat.empty() || !owner.empty());
-            auto file=backup(d,owner,chat);
-            d.exec("COMMIT");
             auto password=j.value("password","");
+            bool originals=j.value("originals",false);
+            require(!originals || !password.empty(),"包含附件时请设置备份密码");
+            auto file=backup(d,owner,chat,originals);
+            d.exec("COMMIT");
             if(!password.empty()) file=encryptBackup(file,password);
             return {{"backup",std::move(file)}};
         }
@@ -267,10 +287,13 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 if(!anchor.empty()){
                     Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,anchor}).one();
                     auto branch=addChat(d,owner,model,"分支 · "+titleFor(q));
-                    Query prefix(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id) FROM turns "
+                    Query prefix(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id),id FROM turns "
                                    "WHERE chat=? AND id<? ORDER BY id",{chat,anchor});
-                    while(prefix.next()) addTurn(d,branch,prefix.get(0),prefix.get(1),
-                        prefix.get(2).empty()?Json::object():parse(prefix.get(2)));
+                    while(prefix.next()){
+                        auto to=addTurn(d,branch,prefix.get(0),prefix.get(1),
+                            prefix.get(2).empty()?Json::object():parse(prefix.get(2)));
+                        copyVersions(d,prefix.get(3),to);
+                    }
                     chat=branch;
                 }
             }
@@ -315,7 +338,9 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 chat.clear();
             } else if(op=="import") {
                 require(j.at("backup").dump().size()<=MaxFile);
-                owner=restore(d,j.at("backup")); chat.clear();
+                owner=restore(d,j.at("backup"),stats); chat.clear();
+            } else if(op=="version") {
+                selectVersion(d,j);
             } else if(op=="pin") {
                 Query(d,"SELECT id FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
                 if(j.at("enabled").get<bool>()) Query(d,"INSERT OR IGNORE INTO pinned_chats(chat) VALUES(?)",{chat}).next();
@@ -346,7 +371,9 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 owner.clear(); chat.clear();
             } else throw Error{"未知操作"};
         }
-        auto result=snapshot(d,owner,chat,0);
+        auto result=op=="version"?snapshot(d,owner,chat,page,j.value("search",""),j.value("before","")):
+                                  snapshot(d,owner,chat,0);
+        if(op=="import") result["summary"]=stats.summary();
         if(cleanupFailed) result["warning"]="对话已保存，临时文档删除失败，请在官方文件管理中核对";
         d.exec("COMMIT");
         return result;
