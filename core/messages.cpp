@@ -42,6 +42,7 @@ Json findTurn(Db& d,const Text& owner,const Text& chat,int page,const Json& j){
     Query next(d,"SELECT id FROM turns WHERE chat=? AND id>? ORDER BY id LIMIT 1",{chat,id});
     auto before=next.next()?next.get(0):"";
     auto result=snapshot(d,owner,chat,page,j.value("search",""),before);
+    require(!result.at("turns").empty());
     const auto& last=result.at("turns").back();
     require(last.at("id")==id);
     auto side=question?"q":"a";

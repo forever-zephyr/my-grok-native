@@ -135,9 +135,38 @@ class ClientTest {
         ui.onNodeWithText("Notes").performScrollTo().performClick()
         ui.waitUntil(15000) { client.busy.isEmpty() && client.panel.isEmpty() }
         ui.onNodeWithText("对话设置").performClick()
+        ui.onNodeWithText("查找当前对话").performClick()
+        ui.onNodeWithText("查找内容").performTextInput("answer")
+        ui.onNodeWithText("查找").performScrollTo().assertIsEnabled().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.state.has("match") }
+        ui.runOnIdle { Assert.assertEquals("a", client.state.getJSONObject("match").getString("side")) }
+        ui.onNodeWithText("更早").assertIsNotEnabled()
+        ui.onNodeWithText("回到最新").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && !client.state.has("match") }
+        ui.onNodeWithText("更多").performClick()
+        ui.onNodeWithText("删除此轮").performClick()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText("下一版").assertExists()
+        ui.runOnIdle { client.draft = "unsent" }
+        ui.onNodeWithText("更多").performClick()
+        ui.onNodeWithText("引用回复").performClick()
+        val expected = "unsent\n\n> Grok：\n> **answer**\n\n"
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.draft == expected }
+        ui.onNodeWithText("对话设置").performClick()
         ui.onNodeWithText("只导出当前对话").performScrollTo().performClick()
         ui.onNodeWithText("包含已恢复的附件原件").performClick()
         ui.onNodeWithText("明文导出").assertIsNotEnabled()
         ui.onNodeWithText("取消").performClick()
+        ui.runOnIdle { client.panel = "" }
+        ui.onNodeWithText("更多").performClick()
+        ui.onNodeWithText("删除此轮").performClick()
+        ui.onNodeWithText("确认删除").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.state.getJSONArray("turns").length() == 0 }
+        ui.onNodeWithText("此对话暂无消息").assertExists()
+        ui.runOnIdle {
+            Assert.assertEquals(pinned.getString("chat"), client.chat)
+            Assert.assertEquals(expected, client.state.getJSONObject("draft").getString("text"))
+            Assert.assertEquals(expected, client.draft)
+        }
     }
 }

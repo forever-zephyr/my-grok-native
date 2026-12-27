@@ -1,7 +1,5 @@
 package dev.mygrok.nativeapp
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
@@ -12,7 +10,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -89,8 +86,9 @@ import org.json.JSONObject
 }
 
 @Composable internal fun ConversationTurn(vm: Client, turn: JSONObject, save: (JSONObject,String) -> Unit) {
-    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (vm.state.optJSONObject("match")?.optString("id") == turn.getString("id"))
+            Text("查找结果", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
         Surface(Modifier.align(Alignment.End).fillMaxWidth(.88f), shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.primaryContainer) {
             SelectionContainer { Text(turn.getString("q"), Modifier.padding(16.dp)) }
@@ -106,9 +104,7 @@ import org.json.JSONObject
         if (info != null) ResponseDetails(info)
         val available = vm.busy.isEmpty() && vm.current?.optBoolean("ready") == true
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            TextButton({
-                clipboard?.setPrimaryClip(ClipData.newPlainText("Grok", turn.getString("a")))
-            }) { Text("复制") }
+            TurnActions(vm, turn)
             TextButton({vm.reader.toggle(turn)}) {
                 Text(if(vm.reader.reading==turn.getString("id")) "停止" else "朗读")
             }

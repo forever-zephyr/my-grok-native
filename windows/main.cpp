@@ -23,7 +23,7 @@ namespace fs = std::filesystem;
 enum Control {
     Accounts=100, Add, Edit, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
-    SwitchModel, Favorite, Earlier, Latest, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
+    SwitchModel, Favorite, Earlier, Latest, FindMessage, CloseFind, MoreTurn, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
 };
 constexpr UINT Finished=WM_APP+1;
@@ -211,16 +211,22 @@ void layout(){
         place(PinChat,14,h-128,120,32);place(DeleteChat,142,h-128,120,32);
         place(Import,14,h-82,120,34);place(Export,142,h-82,120,34);
         int right=w-x-16;
-        place(ChatTitle,x,15,right-204,30);place(RenameTitle,w-214,14,78,32);
-        place(Header,w-128,19,112,24);
+        place(ChatTitle,x,15,right-238,30);place(RenameTitle,w-248,14,78,32);
+        place(FindMessage,w-164,14,64,32);place(Header,w-93,19,77,24);
+        EnableWindow(controls[FindMessage],!busy && !state.at("turns").empty());
         place(ActiveModel,x,56,right-245,300);place(SwitchModel,w-254,54,68,32);
         place(Favorite,w-180,54,82,32);place(ModelList,w-92,54,76,32);
-        const bool paging=state.value("older",false) || !from(state,"before").empty();
+        const bool finding=state.contains("match");
+        const bool paging=finding || state.value("older",false) || !from(state,"before").empty();
         ShowWindow(controls[Earlier],paging?SW_SHOW:SW_HIDE);
         ShowWindow(controls[Latest],paging?SW_SHOW:SW_HIDE);
         place(Earlier,x,94,148,30);place(Latest,x+156,94,125,30);
-        EnableWindow(controls[Earlier],!busy && state.value("older",false));
-        EnableWindow(controls[Latest],!busy && !from(state,"before").empty());
+        set(Earlier,finding?"更早结果 (F3)":"查看更早消息");
+        set(Latest,finding?"更新结果":"回到最新");
+        ShowWindow(controls[CloseFind],finding?SW_SHOW:SW_HIDE);
+        place(CloseFind,x+289,94,110,30);
+        EnableWindow(controls[Earlier],!busy && (finding?state.at("match").value("older",false):state.value("older",false)));
+        EnableWindow(controls[Latest],!busy && (finding?state.at("match").value("newer",false):!from(state,"before").empty()));
         place(Log,x,paging?132:96,right,h-(paging?371:335));
         place(Attach,x,h-231,80,32);place(ToolsButton,x+86,h-231,99,32);
         place(Dictate,x+191,h-231,61,32);place(ReadAloud,x+258,h-231,62,32);
@@ -235,6 +241,10 @@ void layout(){
                             state.contains("starters") && state.at("starters").size()==3;
         for(int id:{TurnList,EditTurn,Regenerate,CopyTurn,CancelFork})
             ShowWindow(controls[id],starters?SW_HIDE:SW_SHOW);
+        place(MoreTurn,w-90,h-191,74,34);
+        ShowWindow(controls[MoreTurn],!starters && anchor.empty()?SW_SHOW:SW_HIDE);
+        ShowWindow(controls[CancelFork],!starters && !anchor.empty()?SW_SHOW:SW_HIDE);
+        EnableWindow(controls[MoreTurn],!busy && selected>=0);
         int width=(right-12)/3;
         for(int id:{Explain,Polish,Plan}){
             ShowWindow(controls[id],starters?SW_SHOW:SW_HIDE);
@@ -246,7 +256,9 @@ void layout(){
         showStarters();
         place(Draft,x,h-138,w-x-120,90);place(Send,w-108,h-138,92,90);
         bool any=!from(state,"owner").empty();
-        for(int id:{PinChat,ChatTitle,RenameTitle,TurnList,EditTurn,Regenerate,CopyTurn,ReadAloud})
+        for(int id:{TurnList,EditTurn,Regenerate,CopyTurn,ReadAloud})
+            EnableWindow(controls[id],!busy && !state.at("turns").empty());
+        for(int id:{PinChat,ChatTitle,RenameTitle})
             EnableWindow(controls[id],!busy && !from(state,"chat").empty());
         EnableWindow(controls[CancelFork],!busy && !anchor.empty());
         EnableWindow(controls[ModelList],any && (!busy || operation=="models"));
@@ -326,13 +338,20 @@ void render(){
     msg(TurnList,CB_RESETCONTENT);
     msg(Log,WM_SETREDRAW,FALSE);
     if(p.empty()) append("欢迎使用 My Grok\n\n选择「添加账号」，使用自己的 Grok API Key 开始对话，也可以导入已有备份。\n\nAPI 独立计费。");
+    else if(state.at("turns").empty() && !from(state,"chat").empty()) append("此对话暂无消息，可以继续提问。");
     else if(state.at("turns").empty()) append(p.value("ready",false)?"新对话将绑定当前账号和模型。":"请编辑账号，核对代理并填写 API Key。");
     int index=0,focusRow=-1;
     CHARRANGE focus{};
     for(auto& t:state.at("turns")){
-        if(from(t,"id")==selectedVersionTurn){
+        bool matched=state.contains("match") && state.at("match").at("id")==t.at("id");
+        if(matched || from(t,"id")==selectedVersionTurn){
             focusRow=index;
             msg(Log,EM_EXGETSEL,0,(LPARAM)&focus);
+            if(matched){
+                const auto& match=state.at("match");
+                append(Text(match.at("side")=="q"?"查找结果 · 提问 · ":"查找结果 · 回复 · ")+
+                       from(match,"preview")+"\r\n","label");
+            }
         }
         auto title=std::to_wstring(++index)+L" · "+wide(from(t,"q")).substr(0,64);
         msg(TurnList,CB_ADDSTRING,0,(LPARAM)title.c_str());
@@ -478,6 +497,7 @@ void finish(){
     }
     if(closing){DestroyWindow(win);return;}
     set(Send,anchor.empty()?"发送":"发分支");set(Fetch,"获取模型");set(ModelList,"刷新");
+    const bool quoted=operation=="quote" && !completed.contains("error");
     if(completed.contains("error")){
         if(!settings) render();
         set(Status,from(completed,"error"));
@@ -489,6 +509,9 @@ void finish(){
             set(Model,previous);
         } else populateModels(value(ActiveModel));
         set(Status,"已加载可用模型，可输入关键词筛选");
+    }else if(operation=="quote"){
+        restoreDraft(completed.at("draft"));
+        set(Status,"已将引用追加到草稿，补充内容后再发送");
     }else if(operation=="export") set(Status,"备份已保存，不含 API Key");
     else if(operation=="attachment") set(Status,"附件已另存，请确认来源可信后再打开");
     else if(operation=="transcript") set(Status,"已保存 Markdown 明文对话");
@@ -501,12 +524,19 @@ void finish(){
         }
         state=std::move(completed);settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();
         set(Status,operation=="import"?"已追加导入，请核对代理并补填 API Key":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   普通发送继续最新对话");
+        if(operation=="find") set(Status,"F3 查找更早结果   ·   Shift + F3 查找更新结果   ·   Ctrl + F 重新查找");
+        if(operation=="deleteTurn") set(Status,"已删除本轮问答，其他轮次保留");
         if(operation=="import" && state.contains("summary"))
             MessageBoxW(win,wide(from(state,"summary")).c_str(),L"导入完成",MB_ICONINFORMATION);
         if(state.contains("warning")) MessageBoxW(win,wide(from(state,"warning")).c_str(),L"My Grok",MB_ICONWARNING);
         SetFocus(controls[Draft]);
     }
     completed.clear();layout();
+    if(quoted){
+        SetFocus(controls[Draft]);
+        msg(Draft,EM_SETSEL,GetWindowTextLengthW(controls[Draft]),-1);
+        msg(Draft,EM_SCROLLCARET);
+    }
     if(operation=="models" && !catalog.empty()) msg(settings?Model:ActiveModel,CB_SHOWDROPDOWN,TRUE);
 }
 bool confirm(const wchar_t* text){
@@ -700,6 +730,94 @@ INT_PTR CALLBACK organizeDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     EndDialog(dialog,IDOK);
     return TRUE;
 }
+INT_PTR CALLBACK findDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
+    if(message==WM_INITDIALOG){
+        SetWindowLongPtrW(dialog,DWLP_USER,lp);
+        SendDlgItemMessageW(dialog,732,EM_SETLIMITTEXT,256,0);
+        auto& query=*reinterpret_cast<Text*>(lp);
+        SetDlgItemTextW(dialog,732,wide(query).c_str());
+        if(smoke){
+            SetDlgItemTextW(dialog,732,L"Earlier");
+            PostMessageW(dialog,WM_COMMAND,IDOK,0);
+        }
+        return TRUE;
+    }
+    if(message!=WM_COMMAND) return FALSE;
+    if(LOWORD(wp)==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
+    if(LOWORD(wp)!=IDOK) return FALSE;
+    wchar_t buf[257]{};
+    GetDlgItemTextW(dialog,732,buf,257);
+    auto text=utf8(buf);
+    if(text.find_first_not_of(" \t\r\n")==Text::npos || text.size()>256){
+        MessageBoxW(dialog,L"请填写查找内容，最多 256 个 UTF-8 字节。",L"My Grok",MB_ICONWARNING);
+        return TRUE;
+    }
+    *reinterpret_cast<Text*>(GetWindowLongPtrW(dialog,DWLP_USER))=text;
+    EndDialog(dialog,IDOK);
+    return TRUE;
+}
+Json pageCommand(const Text& op){
+    return {{"op",op},{"owner",state.at("owner")},{"chat",state.at("chat")},{"page",state.at("page")},
+            {"before",from(state,"before")},{"search",from(state,"search")}};
+}
+void findMessage(int control){
+    if(state.at("turns").empty()) return;
+    Json cmd=pageCommand("find");
+    Text query=state.contains("match")?from(state.at("match"),"query"):"";
+    if(control==FindMessage || query.empty()){
+        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(730),win,findDialog,(LPARAM)&query)!=IDOK) return;
+    }else{
+        auto direction=control==Earlier?"older":"newer";
+        if(!state.at("match").value(direction,false)) return;
+        cmd["direction"]=direction;
+        cmd["turn"]=state.at("match").at("id");
+    }
+    cmd["query"]=query;
+    begin(cmd);
+}
+void turnMenu(){
+    auto idx=msg(TurnList,CB_GETCURSEL);
+    if(idx<0 || size_t(idx)>=state.at("turns").size()) return;
+    const auto& turn=state.at("turns")[size_t(idx)];
+    auto popup=CreatePopupMenu();
+    AppendMenuW(popup,MF_STRING,1,L"引用回复");
+    AppendMenuW(popup,MF_STRING,2,L"引用提问");
+    AppendMenuW(popup,MF_STRING,3,L"复制提问");
+    if(turn.contains("blocks")){
+        AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+        size_t i=0;
+        for(auto& block:turn.at("blocks")){
+            Wide lang=wide(from(block,"lang"));
+            for(auto& ch:lang) if(ch<32 || ch==L'&') ch=L' ';
+            auto label=L"复制代码 "+std::to_wstring(i+1)+L" · "+(lang.empty()?Wide(L"代码块"):lang);
+            AppendMenuW(popup,MF_STRING,10+i,label.c_str());
+            ++i;
+        }
+    }
+    AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(popup,MF_STRING,4,L"删除此轮问答…");
+    int choice=0;
+    if(smoke){DestroyMenu(popup);choice=1;}
+    else choice=media::menu(win,controls[MoreTurn],popup);
+    if(choice==1 || choice==2){
+        auto cmd=pageCommand("quote");
+        cmd["turn"]=turn.at("id");cmd["side"]=choice==1?"a":"q";
+        cmd["text"]=value(Draft);cmd["fork"]=anchor;cmd["crlf"]=true;
+        begin(cmd);
+    }else if(choice==3 || (choice>=10 && turn.contains("blocks") && size_t(choice-10)<turn.at("blocks").size())){
+        auto content=choice==3?from(turn,"q"):from(turn.at("blocks")[size_t(choice-10)],"text");
+        set(Status,conversation::copy(win,wide(content))?(choice==3?"已复制提问":"已复制代码"):"无法访问剪贴板");
+    }else if(choice==4){
+        auto question=wide(from(turn,"q"));
+        if(question.size()>100) question=question.substr(0,100)+L"…";
+        Wide warning=L"删除这一轮问答？\n\n"+question+
+            L"\n\n本轮所有候选版本和恢复的附件也会从本机删除。其他轮次和独立分支保留。此操作无法撤销。";
+        if(!confirm(warning.c_str())) return;
+        auto cmd=pageCommand("deleteTurn");
+        cmd["turn"]=turn.at("id");
+        begin(cmd);
+    }
+}
 void action(int id,int code){
     if(busy){
         if((id==Send && operation=="send") || ((id==Fetch || id==ModelList) && operation=="models")){stop=true;set(Status,"正在停止…");}
@@ -793,7 +911,11 @@ void action(int id,int code){
         }else set(Status,"无法朗读，请检查 Windows 语音包");
         break;
     }
+    case MoreTurn:turnMenu();break;
+    case FindMessage:findMessage(id);break;
+    case CloseFind:begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page},{"search",from(state,"search")}});break;
     case Earlier:case Latest:
+        if(state.contains("match")){findMessage(id);break;}
         if(!state["turns"].empty()) begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page},
             {"search",from(state,"search")},{"before",id==Earlier?from(state["turns"][0],"id"):""}});
         break;
@@ -971,6 +1093,7 @@ void initialize(){
     create(ActiveModel,L"COMBOBOX",L"",CBS_DROPDOWN|CBS_AUTOHSCROLL|WS_TABSTOP|WS_VSCROLL);
     button(ModelList,L"刷新");button(SwitchModel,L"切换");button(Favorite,L"收藏");
     create(TurnList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP|WS_VSCROLL);
+    button(FindMessage,L"查找");button(CloseFind,L"回到最新");button(MoreTurn,L"更多…");
     button(Earlier,L"查看更早消息");button(Latest,L"回到最新");
     button(Attach,L"＋ 附件");button(ToolsButton,L"联网与工具");button(Dictate,L"听写");button(ReadAloud,L"朗读");button(Versions,L"版本/附件");
     button(Explain,L"");button(Polish,L"");button(Plan,L"");
@@ -1159,6 +1282,22 @@ int launch(HINSTANCE instance,int show){
                {"turn",state.at("turns")[0]["id"]},{"side","a"},{"index",0}});
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && value(Log).find("Earlier reply")!=Text::npos && msg(TurnList,CB_GETCURSEL)==0;
+        action(FindMessage,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && state.contains("match") && value(Log).find("查找结果 · 回复")!=Text::npos;
+        action(MoreTurn,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && value(Draft).find("> Earlier reply")!=Text::npos;
+        action(CloseFind,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && !state.contains("match") && value(Draft).find("> Earlier reply")!=Text::npos;
+        auto deletion=pageCommand("deleteTurn");
+        deletion["turn"]=state.at("turns")[0].at("id");
+        begin(deletion);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && state.at("turns").empty() && state.at("chat")==deletion.at("chat") &&
+              !IsWindowEnabled(controls[FindMessage]) && !IsWindowEnabled(controls[MoreTurn]) &&
+              value(Draft).find("> Earlier reply")!=Text::npos && value(Log).find("暂无消息")!=Text::npos;
         set(Log,"");
         append("中文回复","heading");
         saved=saved && value(Log).find("中文回复")!=Text::npos;
@@ -1178,7 +1317,12 @@ int launch(HINSTANCE instance,int show){
         if(m.message==WM_KEYDOWN && m.wParam==VK_RETURN && m.hwnd==controls[SearchText] && !busy){
             action(SearchButton,0);continue;
         }
+        if(m.message==WM_KEYDOWN && m.wParam==VK_F3 && !settings && !busy){
+            findMessage((GetKeyState(VK_SHIFT)&0x8000)?Latest:Earlier);
+            continue;
+        }
         if(m.message==WM_KEYDOWN && !settings && !busy && (GetKeyState(VK_CONTROL)&0x8000)){
+            if(m.wParam=='F'){action(FindMessage,0);continue;}
             if(m.wParam==VK_RETURN && m.hwnd==controls[Draft]){action(Send,0);continue;}
             if(m.wParam=='N'){action(NewChat,0);continue;}
         }

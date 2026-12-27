@@ -114,6 +114,7 @@ class Client(app: Application) : AndroidViewModel(app) {
         input = TextFieldValue(text, TextRange(text.length))
         dirty = false
     }
+    var quoteFocus by mutableStateOf(false)
     var partial by mutableStateOf("")
     var panel by mutableStateOf("")
     var editing by mutableStateOf<JSONObject?>(null)
@@ -208,7 +209,7 @@ class Client(app: Application) : AndroidViewModel(app) {
         if (busy.isNotEmpty()) return
         val op = cmd.getString("op")
         val writing = op == "export" || op == "transcript" || op == "attachment"
-        if (op == "version") reader.stop()
+        if (op == "version" || op == "deleteTurn" || op == "find") reader.stop()
         val payload = if(op=="send") files.map { it.data }.toTypedArray() else emptyArray()
         val saved = flushDraft()
         busy = op
@@ -255,6 +256,10 @@ class Client(app: Application) : AndroidViewModel(app) {
                     op == "models" -> {
                         val ids = result.getJSONArray("models")
                         models = List(ids.length()) { ids.getString(it) }
+                    }
+                    op == "quote" -> {
+                        restoreDraft(result)
+                        quoteFocus = true
                     }
                     op == "attachment" -> error = "附件已另存。请确认来源可信后再打开。"
                     op == "transcript" -> { panel = ""; error = "已保存 Markdown 明文对话" }
@@ -346,7 +351,14 @@ class MainActivity : ComponentActivity() {
     val turns = vm.state.optJSONArray("turns")?.rows().orEmpty()
     val list = rememberLazyListState()
     val sending = vm.busy == "send"
-    LaunchedEffect(vm.chat, turns.size, sending, vm.state.optString("before")) {
+    val match = vm.state.optJSONObject("match")
+    LaunchedEffect(vm.quoteFocus, idle) {
+        if (vm.quoteFocus && idle) {
+            focus.requestFocus()
+            vm.quoteFocus = false
+        }
+    }
+    LaunchedEffect(vm.chat, turns.size, sending, vm.state.optString("before"), match) {
         if (turns.isNotEmpty() || sending) list.scrollToItem(if (sending) turns.size else turns.lastIndex)
     }
     Scaffold(modifier = Modifier.imePadding(), topBar = {
@@ -376,7 +388,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (!sending && (vm.state.optBoolean("older") || vm.state.optString("before").isNotEmpty())) {
+            if (!sending && match != null) MatchBar(vm, match)
+            else if (!sending && (vm.state.optBoolean("older") || vm.state.optString("before").isNotEmpty())) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     if (vm.state.optBoolean("older")) TextButton({vm.readPage(turns.first().getString("id"))},
                         enabled=idle){Text("查看更早消息")}
@@ -387,9 +400,13 @@ class MainActivity : ComponentActivity() {
             if (turns.isEmpty() && !sending) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.Center) {
-                    Text(if (active == null) "My Grok" else "新对话", style = MaterialTheme.typography.headlineLarge)
+                    Text(when {
+                        active == null -> "My Grok"
+                        vm.chat.isNotEmpty() -> "此对话暂无消息"
+                        else -> "新对话"
+                    }, style = MaterialTheme.typography.headlineLarge)
                     Spacer(Modifier.height(12.dp))
-                    if (active != null && vm.state.optString("folder").length == 32) {
+                    if (active != null && vm.chat.isEmpty() && vm.state.optString("folder").length == 32) {
                         Text("将保存到「${vm.state.folderName()}」", style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(8.dp))
@@ -453,9 +470,13 @@ class MainActivity : ComponentActivity() {
                     "tools" -> ToolSheet(vm)
                     "models" -> ChooseModel(vm)
                     "context" -> ContextSettings(vm)
+                    "find" -> FindPanel(vm)
                     "title" -> {
                         var title by remember { mutableStateOf(vm.state.getString("title")) }
                         Text("对话设置", style=MaterialTheme.typography.headlineSmall)
+                        FilledTonalButton({ vm.panel = "find" }, enabled = idle && turns.isNotEmpty()) {
+                            Text("查找当前对话")
+                        }
                         val context = vm.state.getJSONObject("context")
                         FilledTonalButton({ vm.panel = "context" }, enabled = idle) {
                             Text(if (context.getBoolean("review")) "核对导入的提示词"

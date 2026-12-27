@@ -61,6 +61,13 @@ int main(){
     CHECK(exec(remove).contains("error"));
     draft.update(Json{{"text","unsent"},{"fork",""},{"previous",""}});
     CHECK(exec(draft).at("saved")==true);
+    draft["text"]=Text(65530,'x');
+    CHECK(exec(draft).at("saved")==true);
+    quote.update(Json{{"text",draft.at("text")},{"fork",""},{"side","q"}});
+    CHECK(exec(quote).contains("error"));
+    CHECK(exec(view).at("draft").at("text")==draft.at("text"));
+    draft["text"]="unsent";
+    CHECK(exec(draft).at("saved")==true);
     remove["owner"]=other;
     CHECK(exec(remove).contains("error"));
     remove["owner"]=owner;
