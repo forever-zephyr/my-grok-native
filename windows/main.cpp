@@ -6,6 +6,7 @@
 #include <wincrypt.h>
 #include "engine.hpp"
 #include "conversation.hpp"
+#include "media.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -20,7 +21,7 @@ namespace fs = std::filesystem;
 enum Control {
     Accounts=100, Add, Edit, History, Prev, Next, NewChat, DeleteChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
-    SwitchModel, Favorite, Earlier, Latest, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
+    SwitchModel, Favorite, Earlier, Latest, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
 };
 constexpr UINT Finished=WM_APP+1;
@@ -35,6 +36,10 @@ bool settings=false,busy=false,closing=false,smoke=false;
 std::thread worker;
 std::atomic_bool stop{false};
 std::mutex gate;
+media::Speech speech;
+std::vector<fs::path> attachments;
+std::set<Text> enabledTools;
+void stopSpeech();
 Text pending;
 Json completed;
 int dpi=96;
@@ -93,6 +98,15 @@ void setFont(){
     for(int i=Accounts;i<End;++i) msg(i,WM_SETFONT,(WPARAM)font,TRUE);
     if(old) DeleteObject(old);
 }
+void stopSpeech(){
+    speech.stop();
+    KillTimer(win,2);KillTimer(win,3);
+    set(Dictate,"听写");set(ReadAloud,"朗读");
+}
+void mediaLabels(){
+    set(Attach,attachments.empty()?"＋ 附件":"附件 ("+std::to_string(attachments.size())+")");
+    set(ToolsButton,enabledTools.empty()?"联网与工具":"工具已选 "+std::to_string(enabledTools.size()));
+}
 void layout(){
     RECT r{};GetClientRect(win,&r);
     int w=MulDiv(r.right,96,dpi),h=MulDiv(r.bottom,96,dpi);
@@ -142,17 +156,19 @@ void layout(){
         place(Earlier,x,94,148,30);place(Latest,x+156,94,125,30);
         EnableWindow(controls[Earlier],!busy && state.value("older",false));
         EnableWindow(controls[Latest],!busy && !from(state,"before").empty());
-        place(Log,x,paging?132:96,right,h-(paging?331:295));
+        place(Log,x,paging?132:96,right,h-(paging?371:335));
+        place(Attach,x,h-231,88,32);place(ToolsButton,x+94,h-231,120,32);
+        place(Dictate,x+220,h-231,93,32);place(ReadAloud,x+319,h-231,93,32);
         place(TurnList,x,h-189,right-315,250);
         place(EditTurn,w-324,h-191,67,34);place(Regenerate,w-251,h-191,89,34);
         place(CopyTurn,w-156,h-191,60,34);place(CancelFork,w-90,h-191,74,34);
         place(Draft,x,h-138,w-x-120,90);place(Send,w-108,h-138,92,90);
         bool any=!from(state,"owner").empty();
-        for(int id:{ChatTitle,RenameTitle,TurnList,EditTurn,Regenerate,CopyTurn})
+        for(int id:{ChatTitle,RenameTitle,TurnList,EditTurn,Regenerate,CopyTurn,ReadAloud})
             EnableWindow(controls[id],!busy && !from(state,"chat").empty());
         EnableWindow(controls[CancelFork],!busy && !anchor.empty());
         EnableWindow(controls[ModelList],any && (!busy || operation=="models"));
-        for(int id:{Edit,NewChat,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite}) EnableWindow(controls[id],!busy && any);
+        for(int id:{Edit,NewChat,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite,Attach,ToolsButton,Dictate}) EnableWindow(controls[id],!busy && any);
         EnableWindow(controls[Send],any && (!busy || operation=="send"));
         EnableWindow(controls[DeleteChat],!busy && !from(state,"chat").empty());
         EnableWindow(controls[Prev],!busy && state.at("page").get<int>()>0);
@@ -221,6 +237,19 @@ void render(){
         if(t.contains("spans")){
             for(auto& run:t.at("spans")) append(run[1].get<Text>(),run[0].get<Text>());
         }else append(from(t,"a"));
+        if(t.contains("info")){
+            const auto& info=t["info"];
+            if(info.contains("files")) for(auto& file:info["files"]) append("\r\n附件 · "+file.get<Text>(),"label");
+            if(info.contains("tools")) for(auto& tool:info["tools"])
+                append(tool=="web_search"?"\r\n已启用 · 网页搜索":tool=="x_search"?"\r\n已启用 · X 搜索":"\r\n已启用 · 代码解释器","label");
+            if(info.contains("usage")){
+                auto& usage=info["usage"];
+                auto number=[&](const char* key){return usage.contains(key)?usage[key].dump():"–";};
+                append("\r\n输入 "+number("input_tokens")+" · 输出 "+number("output_tokens")+" · 工具调用 "+number("num_server_side_tools_used"),"label");
+            }
+            if(info.contains("sources")) for(auto& source:info["sources"])
+                append("\r\n来源 · "+from(source,"title")+"  "+from(source,"url"),"quote");
+        }
         append("\r\n\r\n");
     }
     if(index) msg(TurnList,CB_SETCURSEL,index-1);
@@ -229,7 +258,7 @@ void render(){
     layout();
 }
 void editor(bool existing){
-    settings=true;
+    stopSpeech();settings=true;
     Json p=existing?current():Json::object();
     editing=from(p,"id");
     set(Name,from(p,"name"));set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);set(Proxy,from(p,"proxy"));
@@ -259,6 +288,7 @@ void writeBackup(const fs::path& file,const std::string& contents){
 }
 void begin(Json cmd,fs::path file={}){
     if(busy) return;
+    stopSpeech();
     operation=from(cmd,"op");busy=true;stop=false;pending.clear();
     if(operation=="send"){
         set(Send,"停止");
@@ -268,7 +298,7 @@ void begin(Json cmd,fs::path file={}){
     if(operation=="models") set(settings?Fetch:ModelList,"停止");
     set(Status,"正在处理…");layout();
     SetTimer(win,1,65,nullptr);
-    worker=std::thread([cmd=std::move(cmd),file]{
+    worker=std::thread([cmd=std::move(cmd),file,paths=operation=="send"?attachments:std::vector<fs::path>{}]{
         try{
             Text raw=cmd.dump();
             if(operation=="import"){
@@ -281,7 +311,7 @@ void begin(Json cmd,fs::path file={}){
                 auto password=from(cmd,"password");
                 raw=(password.empty()?"IMPORT\n":"LOCKED\n"+password+"\n")+bytes;
             }
-            completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop);
+            completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop,https,media::read(paths));
             if(operation=="export" && completed.contains("backup")) writeBackup(file,completed.at("backup").dump());
         }catch(const Error& ex){completed={{"error",ex.message}};}
          catch(...){completed={{"error","无法完成操作，请检查文件和权限"}};}
@@ -307,10 +337,12 @@ void finish(){
     else{
         if(completed.at("owner")!=state.at("owner")) catalog=Json::array();
         if(operation=="send" || completed.at("owner")!=state.at("owner") || completed.at("chat")!=state.at("chat")){
+            attachments.clear();enabledTools.clear();mediaLabels();
             anchor.clear();beforeEdit.clear();set(Draft,"");set(Send,"发送");
         }
         state=std::move(completed);settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();
         set(Status,operation=="import"?"已追加导入，请核对代理并补填 API Key":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   普通发送继续最新对话");
+        if(state.contains("warning")) MessageBoxW(win,wide(from(state,"warning")).c_str(),L"My Grok",MB_ICONWARNING);
         SetFocus(controls[Draft]);
     }
     completed.clear();layout();
@@ -358,6 +390,28 @@ void action(int id,int code){
     auto owner=from(state,"owner"),chat=from(state,"chat");
     int page=state.at("page").get<int>();
     switch(id){
+    case Attach:
+        stopSpeech();media::pick(win,controls[Attach],attachments);mediaLabels();
+        set(Status,attachments.empty()?"未选择附件":"点击附件可移除。每次最多 4 个，共 8 MiB。");
+        break;
+    case ToolsButton:media::toolMenu(win,controls[ToolsButton],enabledTools);mediaLabels();break;
+    case Dictate:
+        if(speech.listening()){stopSpeech();set(Status,"听写已停止");break;}
+        stopSpeech();
+        if(speech.dictate(win)){
+            set(Dictate,"停止听写");set(Status,"正在听写，识别结果只填入草稿。60 秒后自动停止。");SetTimer(win,3,60000,nullptr);
+        }else {SetFocus(controls[Draft]);set(Status,"无法启动系统听写。请检查语音包与麦克风权限，或使用 Win + H");}
+        break;
+    case ReadAloud:{
+        if(speech.speaking()){stopSpeech();break;}
+        auto idx=msg(TurnList,CB_GETCURSEL);
+        if(idx<0 || size_t(idx)>=state["turns"].size()) break;
+        stopSpeech();
+        if(speech.speak(wide(from(state["turns"][size_t(idx)],"a")))){
+            set(ReadAloud,"停止朗读");SetTimer(win,2,300,nullptr);
+        }else set(Status,"无法朗读，请检查 Windows 语音包");
+        break;
+    }
     case Earlier:case Latest:
         if(!state["turns"].empty()) begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page},
             {"search",from(state,"search")},{"before",id==Earlier?from(state["turns"][0],"id"):""}});
@@ -399,7 +453,9 @@ void action(int id,int code){
         anchor=from(turn,"id");
         set(Draft,from(turn,"q"));set(Send,"发分支");layout();SetFocus(controls[Draft]);
         set(Status,"发送将创建新分支，原对话保留。点击「取消」可恢复草稿");
-        if(id==Regenerate) action(Send,BN_CLICKED);
+        if(turn.contains("info") && turn["info"].contains("files"))
+            set(Status,"历史只保留附件名称，请重新选择所需文件后发送");
+        else if(id==Regenerate && attachments.empty() && enabledTools.empty()) action(Send,BN_CLICKED);
         break;
     }
     case CancelFork:
@@ -452,8 +508,20 @@ void action(int id,int code){
         break;
     case Send:
         if(!current().value("ready",false)){editor(!owner.empty());break;}
-        if(value(Draft).find_first_not_of(" \r\n\t")==Text::npos){SetFocus(controls[Draft]);break;}
-        begin({{"op","send"},{"owner",owner},{"chat",chat},{"text",value(Draft)},{"fork",anchor}});break;
+        if(attachments.empty() && value(Draft).find_first_not_of(" \r\n\t")==Text::npos){SetFocus(controls[Draft]);break;}
+        {
+            Json names=Json::array();
+            Wide prompt=L"将以下附件发送到 Grok？\n";
+            for(auto& path:attachments){
+                names.push_back(utf8(path.filename().wstring()));
+                prompt+=L"\n"+path.filename().wstring();
+            }
+            prompt+=L"\n\n图片和文本随本次请求发送。PDF 与 Office 文档将临时上传，设定一小时过期，结束时尝试删除。历史保留附件名。";
+            if(!attachments.empty() && !confirm(prompt.c_str())) break;
+            begin({{"op","send"},{"owner",owner},{"chat",chat},{"text",value(Draft)},{"fork",anchor},
+                   {"files",names},{"tools",enabledTools}});
+        }
+        break;
     }
 }
 void initialize(){
@@ -473,6 +541,7 @@ void initialize(){
     button(ModelList,L"刷新");button(SwitchModel,L"切换");button(Favorite,L"收藏");
     create(TurnList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP|WS_VSCROLL);
     button(Earlier,L"查看更早消息");button(Latest,L"回到最新");
+    button(Attach,L"＋ 附件");button(ToolsButton,L"联网与工具");button(Dictate,L"听写");button(ReadAloud,L"朗读");
     button(EditTurn,L"编辑");button(Regenerate,L"重新生成");button(CopyTurn,L"复制");button(CancelFork,L"取消");
     create(Log,MSFTEDIT_CLASS,L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,true);
     msg(Log,EM_SETLIMITTEXT,5000000);
@@ -506,7 +575,16 @@ LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM a,LPARAM b){
         return 0;
     }
     case WM_COMMAND:if(LOWORD(a)>=Accounts && LOWORD(a)<End) action(LOWORD(a),HIWORD(a));return 0;
+    case media::Recognized:{
+        auto text=speech.consume();
+        if(!busy && !settings && !text.empty()){
+            msg(Draft,EM_SETSEL,-1,-1);msg(Draft,EM_REPLACESEL,TRUE,(LPARAM)text.c_str());
+        }
+        return 0;
+    }
     case WM_TIMER:{
+        if(a==2){if(!speech.speaking()) stopSpeech();return 0;}
+        if(a==3){stopSpeech();set(Status,"听写已停止");return 0;}
         Text text;
         {std::lock_guard<std::mutex> lock(gate);text.swap(pending);}
         if(!text.empty()) append(text);
@@ -514,6 +592,7 @@ LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM a,LPARAM b){
     }
     case Finished:finish();return 0;
     case WM_CLOSE:
+        stopSpeech();
         if(busy){closing=true;stop=true;ShowWindow(h,SW_HIDE);}else DestroyWindow(h);
         return 0;
     case WM_DESTROY:PostQuitMessage(0);return 0;
@@ -551,6 +630,13 @@ int launch(HINSTANCE instance,int show){
         action(SwitchModel,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && from(current(),"model")=="another-model";
+        enabledTools.insert("web_search");
+        attachments.emplace_back(db);
+        mediaLabels();
+        saved=saved && value(Attach)=="附件 (1)" && value(ToolsButton)=="工具已选 1";
+        auto files=media::read(attachments);
+        saved=saved && files.size()==1 && files.front().rfind("SQLite format 3",0)==0;
+        attachments.clear();enabledTools.clear();mediaLabels();
         set(Log,"");
         append("中文回复","heading");
         saved=saved && value(Log).find("中文回复")!=Text::npos;
@@ -583,7 +669,13 @@ int launch(HINSTANCE instance,int show){
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int show){
     smoke=Wide(args)==L"--self-test";
-    try{return launch(instance,show);}
+    auto com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    try{
+        int result=launch(instance,show);
+        speech.stop();
+        if(SUCCEEDED(com)) CoUninitialize();
+        return result;
+    }
     catch(...){
         if(!smoke) MessageBoxW(nullptr,L"无法启动，请检查应用数据目录。",L"My Grok",MB_ICONERROR);
         return 5;
