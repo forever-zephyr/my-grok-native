@@ -35,6 +35,9 @@ android {
     sourceSets["main"].assets.srcDir("../../deps/notices")
     buildTypes {
         release {
+            if (providers.gradleProperty("preview").isPresent) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro")
@@ -43,7 +46,7 @@ android {
 }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.10.01"))
-    implementation("androidx.compose.material3:material3:1.4.0")
+    implementation("androidx.compose.material3:material3:1.5.0-alpha06")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.2")

@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -145,7 +147,7 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             val dark = isSystemInDarkTheme()
-            MaterialExpressiveTheme(colorScheme = if (dark) darkColorScheme() else expressiveLightColorScheme()) {
+            MaterialExpressiveTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
                 Home(viewModel())
             }
         }
@@ -297,13 +299,13 @@ class MainActivity : ComponentActivity() {
     Text(if(p==null)"添加账号" else "账号设置",style=MaterialTheme.typography.headlineSmall)
     OutlinedTextField(name,{name=it},full,label={Text("账号名称")},singleLine=true)
     OutlinedTextField(key,{key=it},full,label={Text(if(p?.optBoolean("ready")==true)"API Key（留空保留）" else "API Key")},
-        singleLine=true,visualTransformation=PasswordVisualTransformation())
+        singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),visualTransformation=PasswordVisualTransformation())
     OutlinedTextField(proxy,{proxy=it},full,label={Text("代理（留空直连）")},singleLine=true,
         supportingText={Text("http://主机:端口 或 socks5h://主机:端口")})
     if(proxy.isNotBlank()) {
         OutlinedTextField(auth,{auth=it},full,label={Text("代理认证 · 用户名:密码（可选）")},
             supportingText={Text("留空沿用同一代理的认证。密码到达代理前可能以明文传输，请仅使用可信代理。")},
-            singleLine=true,visualTransformation=PasswordVisualTransformation())
+            singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),visualTransformation=PasswordVisualTransformation())
         if(p!=null && auth.isBlank()) Row(verticalAlignment=Alignment.CenterVertically) {
             Checkbox(clear,{clear=it})
             Text("清除原代理认证")
