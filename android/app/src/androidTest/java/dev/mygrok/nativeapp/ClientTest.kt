@@ -152,13 +152,17 @@ class ClientTest {
         ui.onNodeWithText("引用回复").performClick()
         val expected = "unsent\n\n> Grok：\n> **answer**\n\n"
         ui.waitUntil(15000) { client.busy.isEmpty() && client.draft == expected }
-        ui.onNodeWithText("对话设置").performClick()
-        ui.onNodeWithText("只导出当前对话").performScrollTo().performClick()
-        ui.onNodeWithText("包含已恢复的附件原件").performClick()
-        ui.onNodeWithText("明文导出").assertIsNotEnabled()
-        ui.onNodeWithText("取消").performClick()
-        ui.runOnIdle { client.panel = "" }
-        ui.onNodeWithText("更多").performClick()
+        ui.runOnIdle {
+            val view = ui.activity.window.decorView
+            androidx.core.view.WindowCompat.getInsetsController(ui.activity.window, view)
+                .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+        }
+        ui.waitUntil(15000) {
+            val view = ui.activity.window.decorView
+            androidx.core.view.ViewCompat.getRootWindowInsets(view)
+                ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == false
+        }
+        ui.onNodeWithText("更多").performScrollTo().assertIsDisplayed().performClick()
         ui.onNodeWithText("删除此轮").performClick()
         ui.onNodeWithText("确认删除").performClick()
         ui.waitUntil(15000) { client.busy.isEmpty() && client.state.getJSONArray("turns").length() == 0 }
@@ -168,5 +172,10 @@ class ClientTest {
             Assert.assertEquals(expected, client.state.getJSONObject("draft").getString("text"))
             Assert.assertEquals(expected, client.draft)
         }
+        ui.onNodeWithText("对话设置").performClick()
+        ui.onNodeWithText("只导出当前对话").performScrollTo().performClick()
+        ui.onNodeWithText("包含已恢复的附件原件").performClick()
+        ui.onNodeWithText("明文导出").assertIsNotEnabled()
+        ui.onNodeWithText("取消").performClick()
     }
 }

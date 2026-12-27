@@ -146,6 +146,21 @@ int main(){
     CHECK(restored["a"]=="其他回复" && restored["versions"]["q"]["files"][0]["available"]==true);
     auto noFiles=db("LOCKED\nsecure-test-pass\n"+locked);
     CHECK(db(select(noFiles).dump()).at("turns")[0]["versions"]["q"]["files"][0]["available"]==false);
+    auto deletion=select(roundtrip);
+    deletion["op"]="deleteTurn";
+    deletion["turn"]=restored.at("id");
+    auto empty=db(deletion.dump());
+    CHECK(empty.at("turns").empty() && empty.at("chat")==deletion.at("chat") && empty.at("pinned")==true);
+    {
+        Db inspect(path);
+        for(Text table:{"variants","recovered","turn_info"}){
+            auto sql="SELECT 1 FROM "+table+" WHERE turn=?";
+            CHECK(!Query(inspect,sql.c_str(),{restored.at("id").get<Text>()}).next());
+        }
+    }
+    // Removing a restored copy must leave the source conversation's files intact.
+    req["op"]="attachment";
+    CHECK(db(req.dump()).at("bytes").get_binary().size()==5);
     req["op"]="deleteChat";
     CHECK(db(req.dump()).at("chats").empty());
     req["op"]="attachment";

@@ -53,6 +53,17 @@ Wide wide(const Text& value){
     if(n) MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,value.data(),int(value.size()),out.data(),n);
     return out;
 }
+Wide previewText(const Text& text,size_t limit){
+    auto end=std::min(text.size(),limit*4);
+    while(end<text.size() && (static_cast<unsigned char>(text[end])&0xc0)==0x80) --end;
+    auto result=wide(text.substr(0,end));
+    if(result.size()>limit){
+        result.resize(limit);
+        if(!result.empty() && result.back()>=0xd800 && result.back()<=0xdbff) result.pop_back();
+        result+=L"…";
+    }
+    return result;
+}
 Text utf8(const Wide& value){
     int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value.data(),int(value.size()),nullptr,0,nullptr,nullptr);
     Text out(n,0);
@@ -222,7 +233,7 @@ void layout(){
         ShowWindow(controls[Latest],paging?SW_SHOW:SW_HIDE);
         place(Earlier,x,94,148,30);place(Latest,x+156,94,125,30);
         set(Earlier,finding?"更早结果 (F3)":"查看更早消息");
-        set(Latest,finding?"更新结果":"回到最新");
+        set(Latest,finding?"较新结果":"回到最新");
         ShowWindow(controls[CloseFind],finding?SW_SHOW:SW_HIDE);
         place(CloseFind,x+289,94,110,30);
         EnableWindow(controls[Earlier],!busy && (finding?state.at("match").value("older",false):state.value("older",false)));
@@ -349,11 +360,14 @@ void render(){
             msg(Log,EM_EXGETSEL,0,(LPARAM)&focus);
             if(matched){
                 const auto& match=state.at("match");
+                const auto& preview=match.at("preview");
                 append(Text(match.at("side")=="q"?"查找结果 · 提问 · ":"查找结果 · 回复 · ")+
-                       from(match,"preview")+"\r\n","label");
+                       from(preview,"prefix"),"label");
+                append(from(preview,"hit"),"bold");
+                append(from(preview,"suffix")+"\r\n","label");
             }
         }
-        auto title=std::to_wstring(++index)+L" · "+wide(from(t,"q")).substr(0,64);
+        auto title=std::to_wstring(++index)+L" · "+previewText(t.at("q").get_ref<const Text&>(),64);
         msg(TurnList,CB_ADDSTRING,0,(LPARAM)title.c_str());
         auto heading=[&](const char* side,Text label){
             if(t.contains("versions") && t["versions"].contains(side)){
@@ -524,7 +538,7 @@ void finish(){
         }
         state=std::move(completed);settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();
         set(Status,operation=="import"?"已追加导入，请核对代理并补填 API Key":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   普通发送继续最新对话");
-        if(operation=="find") set(Status,"F3 查找更早结果   ·   Shift + F3 查找更新结果   ·   Ctrl + F 重新查找");
+        if(operation=="find") set(Status,"F3 查找更早结果   ·   Shift + F3 查找较新结果   ·   Ctrl + F 重新查找");
         if(operation=="deleteTurn") set(Status,"已删除本轮问答，其他轮次保留");
         if(operation=="import" && state.contains("summary"))
             MessageBoxW(win,wide(from(state,"summary")).c_str(),L"导入完成",MB_ICONINFORMATION);
@@ -787,9 +801,10 @@ void turnMenu(){
         AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
         size_t i=0;
         for(auto& block:turn.at("blocks")){
-            Wide lang=wide(from(block,"lang"));
-            for(auto& ch:lang) if(ch<32 || ch==L'&') ch=L' ';
-            auto label=L"复制代码 "+std::to_wstring(i+1)+L" · "+(lang.empty()?Wide(L"代码块"):lang);
+            auto lang=wide(from(block,"lang"));
+            auto sample=previewText(block.at("text").get_ref<const Text&>(),36);
+            auto label=L"复制代码 "+std::to_wstring(i+1)+L" · "+(lang.empty()?Wide(L"代码块"):lang)+L"   "+sample;
+            for(auto& ch:label) if(ch<32 || ch==L'&') ch=L' ';
             AppendMenuW(popup,MF_STRING,10+i,label.c_str());
             ++i;
         }
@@ -808,10 +823,9 @@ void turnMenu(){
         auto content=choice==3?from(turn,"q"):from(turn.at("blocks")[size_t(choice-10)],"text");
         set(Status,conversation::copy(win,wide(content))?(choice==3?"已复制提问":"已复制代码"):"无法访问剪贴板");
     }else if(choice==4){
-        auto question=wide(from(turn,"q"));
-        if(question.size()>100) question=question.substr(0,100)+L"…";
+        auto question=previewText(turn.at("q").get_ref<const Text&>(),100);
         Wide warning=L"删除这一轮问答？\n\n"+question+
-            L"\n\n本轮所有候选版本和恢复的附件也会从本机删除。其他轮次和独立分支保留。此操作无法撤销。";
+            L"\n\n本轮所有候选版本和恢复的附件也会从本机删除。标题、草稿中的引用、其他轮次和独立分支会保留。删除后无法撤销。";
         if(!confirm(warning.c_str())) return;
         auto cmd=pageCommand("deleteTurn");
         cmd["turn"]=turn.at("id");

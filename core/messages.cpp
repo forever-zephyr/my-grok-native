@@ -10,13 +10,15 @@ Text checkTurn(Db& d,const Text& owner,const Text& chat,const Json& j){
     return id;
 }
 
-Text excerpt(const Text& text,size_t match,size_t length){
+Json excerpt(const Text& text,size_t match,size_t length){
     size_t begin=match>48?match-48:0,end=std::min(text.size(),match+length+72);
     while(begin<match && (static_cast<unsigned char>(text[begin])&0xc0)==0x80) ++begin;
     while(end<text.size() && (static_cast<unsigned char>(text[end])&0xc0)==0x80) ++end;
     auto display=text.substr(begin,end-begin);
     for(auto& ch:display) if(ch=='\n' || ch=='\r' || ch=='\t') ch=' ';
-    return (begin?"…":"")+display+(end<text.size()?"…":"");
+    return {{"prefix",(begin?"…":"")+display.substr(0,match-begin)},
+            {"hit",display.substr(match-begin,length)},
+            {"suffix",display.substr(match-begin+length)+(end<text.size()?"…":"")}};
 }
 }
 
@@ -29,7 +31,10 @@ Json findTurn(Db& d,const Text& owner,const Text& chat,int page,const Json& j){
     require(direction.empty() || direction=="older" || direction=="newer");
     auto cursor=direction.empty()?"":checkTurn(d,owner,chat,j);
     bool newer=direction=="newer";
-    Text sql="SELECT id,instr(lower(q),lower(?)) AS pos_q,instr(lower(a),lower(?)) AS pos_a "
+    // BLOB operands make instr return byte positions in the original UTF-8.
+    // SQLite's built-in lower only folds ASCII, preserving byte offsets.
+    Text sql="SELECT id,instr(CAST(lower(q) AS BLOB),CAST(lower(?) AS BLOB)) AS pos_q,"
+             "instr(CAST(lower(a) AS BLOB),CAST(lower(?) AS BLOB)) AS pos_a "
              "FROM turns WHERE chat=? AND id";
     sql+=newer?">?":"<?";
     sql+=" AND (pos_q>0 OR pos_a>0) ORDER BY id ";
@@ -38,6 +43,7 @@ Json findTurn(Db& d,const Text& owner,const Text& chat,int page,const Json& j){
     require(hits.next(),direction.empty()?"此对话没有匹配的问答":"这个方向没有更多匹配的问答");
     auto id=hits.get(0);
     bool question=hits.get(1)!="0";
+    size_t pos=std::stoul(hits.get(question?1:2))-1;
     bool more=hits.next();
     Query next(d,"SELECT id FROM turns WHERE chat=? AND id>? ORDER BY id LIMIT 1",{chat,id});
     auto before=next.next()?next.get(0):"";
@@ -47,12 +53,7 @@ Json findTurn(Db& d,const Text& owner,const Text& chat,int page,const Json& j){
     require(last.at("id")==id);
     auto side=question?"q":"a";
     const auto& text=last.at(side).get_ref<const Text&>();
-    auto lower=[](Text s){
-        for(char& c:s) if(c>='A' && c<='Z') c+=32;
-        return s;
-    };
-    auto pos=lower(text).find(lower(term));
-    require(pos!=Text::npos);
+    require(pos<=text.size() && term.size()<=text.size()-pos);
     result["match"]={{"id",id},{"side",side},{"query",term},{"preview",excerpt(text,pos,term.size())},
                      {"older",newer || more},{"newer",newer?more:!direction.empty()}};
     return result;

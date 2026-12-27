@@ -76,10 +76,10 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
         }
         std::reverse(messages.begin(),messages.end());
     }
-    return {{"accounts",accounts},{"owner",owner},{"chat",chat},{"chats",chats},{"model",model},
+    return {{"accounts",std::move(accounts)},{"owner",owner},{"chat",chat},{"chats",std::move(chats)},{"model",model},
             {"folders",folderList(d,owner)},{"folder",folder},
             {"draft",loadDraft(d,owner,chat)},{"starters",!owner.empty() && chat.empty()?starters():Json::array()},
-            {"turns",messages},{"context",ChatContext::read(d,owner,chat).view()},{"more",more},{"page",page},{"search",search},
+            {"turns",std::move(messages)},{"context",ChatContext::read(d,owner,chat).view()},{"more",more},{"page",page},{"search",search},
             {"title",title},{"pinned",pinned},{"favorites",favoriteModels(d,owner)},{"older",older},{"before",before}};
 }
 }

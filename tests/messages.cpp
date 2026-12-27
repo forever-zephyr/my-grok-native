@@ -29,6 +29,9 @@ int main(){
     Json find={{"op","find"},{"owner",owner},{"chat",thread},{"query","needle"}};
     auto latest=exec(find);
     CHECK(latest.at("turns").size()==50 && latest.at("match").at("side")=="a");
+    const auto& preview=latest.at("match").at("preview");
+    CHECK(preview.at("prefix")=="回复 😃 " && preview.at("hit")=="NEEDLE");
+    CHECK(preview.at("suffix").get<Text>().find("第二行")!=Text::npos);
     CHECK(latest.at("match").at("older")==true && latest.at("match").at("newer")==false);
     CHECK(latest.at("turns").back().at("blocks")[0].at("text")=="int n;\n");
     Text last=latest.at("match").at("id");
@@ -80,6 +83,7 @@ int main(){
     auto check=view;
     check.update(Json{{"op","find"},{"query","第二行"}});
     CHECK(exec(check).at("match").at("id")==last);
+    CHECK(exec(check).at("match").at("preview").at("hit")=="第二行");
     check["query"]="早期";
     CHECK(exec(check).contains("error"));
     std::remove(path);
