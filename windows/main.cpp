@@ -359,7 +359,20 @@ int launch(HINSTANCE instance,int show){
         editor(false);
         set(Name,"中文 😃");
         if(value(Name)!="中文 😃" || protect(false,"fixture",protect(true,"fixture","example"))!="example") return 3;
-        render();DestroyWindow(win);DeleteObject(font);return 0;
+        wchar_t folder[MAX_PATH]{},db[MAX_PATH]{};
+        if(!GetTempPathW(MAX_PATH,folder) || !GetTempFileNameW(folder,L"mgk",0,db)) return 4;
+        path=utf8(db);
+        set(Key,"test-fixture");
+        set(Proxy,"http://127.0.0.1:8888");
+        action(Save,BN_CLICKED);
+        MSG message;
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        bool saved=from(current(),"name")=="中文 😃" && current().value("ready",false) &&
+                   from(current(),"proxy")=="http://127.0.0.1:8888" && value(Key).empty();
+        auto data=run(path,R"({"op":"export"})",protect,{},stop);
+        DeleteFileW(db);
+        DestroyWindow(win);DeleteObject(font);
+        return saved && data.contains("backup") && data.dump().find("test-fixture")==Text::npos ? 0 : 6;
     }
     wchar_t base[MAX_PATH]{};
     if(FAILED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA|CSIDL_FLAG_CREATE,nullptr,0,base))) return 4;
