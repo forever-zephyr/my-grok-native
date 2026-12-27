@@ -19,8 +19,15 @@ class ClientTest {
         ui.waitUntil(15000) {ui.onAllNodesWithText("Testing").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("默认设置").performClick()
         ui.onNodeWithText("系统提示词").performTextInput("Use plain language")
-        ui.onNodeWithText("保存设置").performScrollTo().performClick()
-        ui.waitUntil(15000) { ui.onAllNodesWithText("保存设置").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithText("保存设置").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+        val client = ui.runOnIdle { androidx.lifecycle.ViewModelProvider(ui.activity)[Client::class.java] }
+        ui.waitUntil(15000) { client.busy.isEmpty() }
+        ui.runOnIdle {
+            Assert.assertEquals("", client.error)
+            Assert.assertEquals("", client.panel)
+            Assert.assertEquals("Use plain language", client.state.getJSONObject("context").getString("prompt"))
+        }
+        ui.onNodeWithText("保存设置").assertDoesNotExist()
         ui.onNodeWithText("grok-4.7", substring = true).performClick()
         ui.onNodeWithText("收藏").performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("取消收藏").fetchSemanticsNodes().isNotEmpty() }

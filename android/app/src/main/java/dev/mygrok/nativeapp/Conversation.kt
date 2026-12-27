@@ -215,15 +215,15 @@ import org.json.JSONObject
             Text("0 到 20 轮，最多 256 KiB。不会删除本地历史。", style = MaterialTheme.typography.bodySmall)
         }
     }
-    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-        Button({
-            val value = JSONObject().put("prompt", prompt).put("rounds", rounds)
-            vm.execute(command("context", vm.owner, vm.chat).put("context", value)
-                .put("page", vm.state.optInt("page")).put("before", vm.state.optString("before"))
-                .put("search", vm.state.optString("search")))
-        }, enabled = idle && bytes <= 8192) {
-            Text(if (review && prompt.isNotBlank()) "确认并启用" else "保存设置")
-        }
+    Button({
+        val value = JSONObject().put("prompt", prompt).put("rounds", rounds)
+        vm.execute(command("context", vm.owner, vm.chat).put("context", value)
+            .put("page", vm.state.optInt("page")).put("before", vm.state.optString("before"))
+            .put("search", vm.state.optString("search")))
+    }, modifier = Modifier.fillMaxWidth(), enabled = idle && bytes <= 8192) {
+        Text(if (review && prompt.isNotBlank()) "确认并启用" else "保存设置")
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         TextButton({ prompt = ""; rounds = 20 }, enabled = idle) { Text("恢复默认") }
         TextButton({ vm.panel = "" }, enabled = idle) { Text("取消") }
     }
