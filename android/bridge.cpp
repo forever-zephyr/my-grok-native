@@ -32,7 +32,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_dev_mygrok_nativeapp_Bridge_cancel(JNIEnv*,jobject) {cancelled=true;}
 
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_dev_mygrok_nativeapp_Bridge_invoke(JNIEnv* e,jobject self,jbyteArray path,jbyteArray command) {
+Java_dev_mygrok_nativeapp_Bridge_dispatch(JNIEnv* e,jobject self,jbyteArray path,jbyteArray command,jobjectArray payload) {
     try {
         std::lock_guard<std::mutex> lock(serial);
         cancelled=false;
@@ -46,6 +46,18 @@ Java_dev_mygrok_nativeapp_Bridge_invoke(JNIEnv* e,jobject self,jbyteArray path,j
             raw.erase(0,5);
             if(native::Json::parse(raw).value("op","")!="export") return nullptr;
         }
+        std::vector<Text> files;
+        auto count=e->GetArrayLength(payload);
+        if(count>4) return nullptr;
+        size_t total=0;
+        for(jsize i=0;i<count;++i){
+            auto part=static_cast<jbyteArray>(e->GetObjectArrayElement(payload,i));
+            check(e);
+            if(!part || size_t(e->GetArrayLength(part))>MaxAttachments-total) return nullptr;
+            files.push_back(read(e,part));
+            total+=files.back().size();
+            e->DeleteLocalRef(part);
+        }
         auto result=run(read(e,path),raw,[&](bool seal,const Text& owner,const Text& value){
             auto id=array(e,owner), input=array(e,value);
             auto output=static_cast<jbyteArray>(e->CallObjectMethod(self,vault,jboolean(seal),id,input));
@@ -57,7 +69,7 @@ Java_dev_mygrok_nativeapp_Bridge_invoke(JNIEnv* e,jobject self,jbyteArray path,j
             e->CallVoidMethod(self,delta,bytes);
             e->DeleteLocalRef(bytes);
             check(e);
-        },cancelled);
+        },cancelled,https,files);
         // The file path returns the original serialized bytes with a success marker.
         // Avoid rebuilding large backup trees on the managed heap.
         if(exporting && result.contains("backup")) return array(e,Text(1,'\0')+result.at("backup").dump());

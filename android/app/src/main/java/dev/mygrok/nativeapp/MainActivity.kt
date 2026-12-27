@@ -49,6 +49,28 @@ class Client(app: Application) : AndroidViewModel(app) {
     var partial by mutableStateOf("")
     var panel by mutableStateOf("")
     var editing by mutableStateOf<JSONObject?>(null)
+    val reader = Reader(app) { error = it }
+    var files by mutableStateOf(listOf<Pick>())
+    var tools by mutableStateOf(setOf<String>())
+    var confirmUpload by mutableStateOf(false)
+    private var pickerFor: Pair<String,String>? = null
+    fun markPicker() { pickerFor = owner to chat }
+    fun acceptPicker(): Boolean {
+        val ok = pickerFor == (owner to chat) && busy.isEmpty()
+        pickerFor = null
+        return ok
+    }
+    fun attach(uris: List<Uri>) {
+        if (busy.isNotEmpty()) return
+        busy="reading"
+        val currentFiles=files
+        viewModelScope.launch {
+            try { files=withContext(Dispatchers.IO){readPicks(resolver,uris,currentFiles)} }
+            catch(e: CancellationException) { throw e }
+            catch(_: Exception) { error="附件读取失败。请选择最多 4 个非空文件，合计不超过 8 MiB。" }
+            finally {busy=""}
+        }
+    }
     var models by mutableStateOf(listOf<String>())
     val owner get() = state.optString("owner")
     val chat get() = state.optString("chat")
@@ -62,14 +84,24 @@ class Client(app: Application) : AndroidViewModel(app) {
         if (fork.isEmpty()) previousDraft = draft
         fork = turn.getString("id")
         draft = turn.getString("q")
-        if (regenerate) send()
+        if (turn.optJSONObject("info")?.has("files")==true) {
+            error="历史中只保存附件名称。请重新选择需要的文件后发送。"
+        } else if (regenerate && files.isEmpty() && tools.isEmpty()) send()
     }
     fun cancelFork() {
         fork = ""
         draft = previousDraft
         previousDraft = ""
     }
-    fun send() = execute(command("send",owner,chat).put("text",draft).put("fork",fork))
+    fun send() {
+        if(files.isNotEmpty()) confirmUpload=true else submit()
+    }
+    fun submit() {
+        confirmUpload=false
+        reader.stop()
+        execute(command("send",owner,chat).put("text",draft).put("fork",fork)
+            .put("tools",JSONArray(tools.toList())).put("files",JSONArray(files.map { it.name })))
+    }
     fun history(query: String, page: Int = 0) = execute(command("view", owner, chat)
         .put("history", true).put("search",query).put("page",page))
     fun readPage(before: String) = execute(command("view",owner,chat).put("before",before))
@@ -93,7 +125,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     }
 
     init { execute(command("view")) }
-    override fun onCleared() { if (busy == "send" || busy == "models") bridge.cancel() }
+    override fun onCleared() { reader.stop(); if (busy == "send" || busy == "models") bridge.cancel() }
     fun cancel() = bridge.cancel()
     fun edit(p: JSONObject?) {
         editing = p
@@ -106,6 +138,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     fun execute(cmd: JSONObject, uri: Uri? = null) {
         if (busy.isNotEmpty()) return
         val op = cmd.getString("op")
+        val payload = if(op=="send") files.map { it.data }.toTypedArray() else emptyArray()
         busy = op
         error = ""
         stream.setLength(0)
@@ -132,7 +165,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                         buffer.toByteArray()
                     } else if (op == "export") ("FILE\n" + cmd.toString()).encodeToByteArray()
                     else cmd.toString().encodeToByteArray()
-                    val response = checkNotNull(bridge.invoke(path, bytes))
+                    val response = checkNotNull(bridge.invoke(path, bytes, payload))
                     if (op == "export" && response.firstOrNull() == 0.toByte()) {
                         checkNotNull(resolver.openOutputStream(checkNotNull(uri), "wt")).use {
                             it.write(response, 1, response.size - 1)
@@ -150,6 +183,9 @@ class Client(app: Application) : AndroidViewModel(app) {
                     else -> {
                         if (owner != result.optString("owner")) models = emptyList()
                         if (op == "send" || owner != result.optString("owner") || chat != result.optString("chat")) {
+                            reader.stop()
+                            files=emptyList()
+                            tools=emptySet()
                             fork = ""
                             previousDraft = ""
                             draft = ""
@@ -160,6 +196,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                             op == "view" && cmd.optBoolean("history") -> "history"
                             else -> ""
                         }
+                        if(result.has("warning")) error=result.getString("warning")
                         if (op == "import") error = "已追加导入。请核对代理并补填 API Key"
                     }
                 }
@@ -210,6 +247,11 @@ class MainActivity : ComponentActivity() {
             else export.launch("my-grok-$scope.json")
         }
     }
+    if(vm.confirmUpload) AlertDialog(onDismissRequest={vm.confirmUpload=false},
+        title={Text("向 Grok 发送附件？")},
+        text={Text(vm.files.joinToString("\n"){it.name}+"\n\n图片和文本只随本次请求发送。PDF 和 Office 文档将临时上传，设定 1 小时过期，结束时尝试删除。附件名会写入历史。")},
+        confirmButton={TextButton(vm::submit){Text("确认发送")}},
+        dismissButton={TextButton({vm.confirmUpload=false}){Text("取消")}})
     val turns = vm.state.optJSONArray("turns")?.rows().orEmpty()
     val list = rememberLazyListState()
     val sending = vm.busy == "send"
@@ -267,13 +309,14 @@ class MainActivity : ComponentActivity() {
                 Text("将创建新分支，原对话保留", Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
                 TextButton(vm::cancelFork,enabled=idle){Text("取消分支")}
             }
-            Row(Modifier.padding(vertical = 10.dp),verticalAlignment = Alignment.CenterVertically) {
+            if(active?.optBoolean("ready")==true && !sending) ComposerTools(vm)
+            Row(Modifier.padding(vertical = 6.dp),verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(vm.draft,{vm.draft=it},Modifier.weight(1f),enabled=idle,
                     placeholder={Text(if(vm.state.optString("before").isNotEmpty()) "发送将继续最新对话" else "输入消息")},maxLines=6,shape=RoundedCornerShape(22.dp))
                 Spacer(Modifier.width(8.dp))
                 if (sending) FilledTonalButton(vm::cancel) { Text("停止") }
                 else Button(vm::send,
-                    enabled=idle && active?.optBoolean("ready")==true && vm.draft.isNotBlank()) { Text("发送") }
+                    enabled=idle && active?.optBoolean("ready")==true && (vm.draft.isNotBlank() || vm.files.isNotEmpty())) { Text("发送") }
             }
         }
     }
@@ -282,6 +325,7 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp).imePadding(),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 when(vm.panel) {
+                    "tools" -> ToolSheet(vm)
                     "models" -> ChooseModel(vm)
                     "title" -> {
                         var title by remember { mutableStateOf(vm.state.getString("title")) }

@@ -3,6 +3,8 @@ package dev.mygrok.nativeapp
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -51,12 +53,21 @@ import org.json.JSONObject
             color = MaterialTheme.colorScheme.primaryContainer) {
             SelectionContainer { Text(turn.getString("q"), Modifier.padding(16.dp)) }
         }
+        val info = turn.optJSONObject("info")
+        info?.optJSONArray("files")?.let { names ->
+            Text("附件 · " + List(names.length()) { names.getString(it) }.joinToString("、"),
+                style=MaterialTheme.typography.labelMedium)
+        }
         Response(turn)
+        if (info != null) ResponseDetails(info)
         val available = vm.busy.isEmpty() && vm.current?.optBoolean("ready") == true
-        Row {
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
             TextButton({
                 clipboard?.setPrimaryClip(ClipData.newPlainText("Grok", turn.getString("a")))
             }) { Text("复制") }
+            TextButton({vm.reader.toggle(turn)}) {
+                Text(if(vm.reader.reading==turn.getString("id")) "停止" else "朗读")
+            }
             TextButton({ vm.branch(turn, false) }, enabled = available) { Text("编辑提问") }
             TextButton({ vm.branch(turn, true) }, enabled = available) { Text("重新生成") }
         }

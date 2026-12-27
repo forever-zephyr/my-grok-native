@@ -12,7 +12,9 @@ class Bridge(private val onText: (String) -> Unit) {
     companion object {
         init { System.loadLibrary("client") }
     }
-    external fun invoke(path: ByteArray, command: ByteArray): ByteArray?
+    fun invoke(path: ByteArray, command: ByteArray, files: Array<ByteArray> = emptyArray()): ByteArray? =
+        dispatch(path,command,files)
+    private external fun dispatch(path: ByteArray, command: ByteArray, files: Array<ByteArray>): ByteArray?
     external fun cancel()
     fun delta(bytes: ByteArray) = onText(bytes.decodeToString())
 
