@@ -54,7 +54,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
             require(before.size()<=20 && before.find_first_not_of("0123456789")==Text::npos);
             Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,before}).one();
         }
-        Query history(d,"SELECT q,a,id,(SELECT info FROM turn_info WHERE turn=turns.id) FROM turns WHERE chat=? AND (?='' OR id<?) ORDER BY id DESC LIMIT 51",
+        Query history(d,"SELECT q,a,id,(SELECT info FROM turn_info WHERE turn=turns.id),EXISTS(SELECT 1 FROM variants WHERE turn=turns.id) FROM turns WHERE chat=? AND (?='' OR id<?) ORDER BY id DESC LIMIT 51",
                       {chat,before,before});
         size_t size=0;
         while(history.next()) {
@@ -63,7 +63,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
             if(messages.size()>=50 || size>2*1024*1024) {older=true;break;}
             messages.push_back({{"q",q},{"a",a},{"id",history.get(2)}});
             if(!history.get(3).empty()) messages.back()["info"]=parse(history.get(3));
-            describeVersions(d,history.get(2),messages.back());
+            if(history.get(4)=="1") describeVersions(d,history.get(2),messages.back());
             auto spans=richText(a);
             if(!spans.empty()) messages.back()["spans"]=std::move(spans);
         }

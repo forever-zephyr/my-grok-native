@@ -84,8 +84,9 @@ class Client(app: Application) : AndroidViewModel(app) {
         if (fork.isEmpty()) previousDraft = draft
         fork = turn.getString("id")
         draft = turn.getString("q")
-        if (turn.optJSONObject("info")?.has("files")==true) {
-            error="历史中只保存附件名称。请重新选择需要的文件后发送。"
+        if (turn.optJSONObject("info")?.has("files")==true ||
+            turn.optJSONObject("versions")?.optJSONObject("q")?.has("files")==true) {
+            error="附件不会自动重发。请重新选择需要的文件后发送。"
         } else if (regenerate && files.isEmpty() && tools.isEmpty()) send()
     }
     fun cancelFork() {
@@ -138,7 +139,8 @@ class Client(app: Application) : AndroidViewModel(app) {
     fun execute(cmd: JSONObject, uri: Uri? = null) {
         if (busy.isNotEmpty()) return
         val op = cmd.getString("op")
-        val writing = op == "export" || op == "transcript"
+        val writing = op == "export" || op == "transcript" || op == "attachment"
+        if (op == "version") reader.stop()
         val payload = if(op=="send") files.map { it.data }.toTypedArray() else emptyArray()
         busy = op
         error = ""
@@ -150,7 +152,8 @@ class Client(app: Application) : AndroidViewModel(app) {
                     val bytes = if (op == "import") {
                         val buffer = ByteArrayOutputStream()
                         val password = cmd.optString("password")
-                        val header = if (password.isEmpty()) "IMPORT\n" else "LOCKED\n$password\n"
+                        val header = if (cmd.optBoolean("originals")) "MEDIA!\n$password\n"
+                            else if (password.isEmpty()) "IMPORT\n" else "LOCKED\n$password\n"
                         buffer.write(header.encodeToByteArray())
                         checkNotNull(resolver.openInputStream(checkNotNull(uri))).use { input ->
                             val block = ByteArray(16384)
@@ -180,6 +183,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                         val ids = result.getJSONArray("models")
                         models = List(ids.length()) { ids.getString(it) }
                     }
+                    op == "attachment" -> error = "附件已另存。请确认来源可信后再打开。"
                     op == "transcript" -> { panel = ""; error = "已保存 Markdown 明文对话" }
                     op == "export" -> { panel = ""; error = "已导出，文件不含 API Key" }
                     else -> {
@@ -202,7 +206,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                             else -> ""
                         }
                         if(result.has("warning")) error=result.getString("warning")
-                        if (op == "import") error = "已追加导入。请核对代理并补填 API Key"
+                        if (op == "import") error = result.getString("summary")
                     }
                 }
             } catch (e: CancellationException) {
@@ -241,12 +245,14 @@ class MainActivity : ComponentActivity() {
         else if (uri != null) vm.error = "操作已过期，请重新选择文件"
     }
     val export = rememberLauncherForActivityResult(CreateDocument("application/json"), ::handleFile)
+    val attachment = rememberLauncherForActivityResult(CreateDocument("application/octet-stream"), ::handleFile)
     val transcript = rememberLauncherForActivityResult(CreateDocument("text/markdown"), ::handleFile)
     val restore = rememberLauncherForActivityResult(OpenDocument(), ::handleFile)
     if (vm.exportScope.isNotEmpty()) {
         val importing = vm.exportScope == "import"
-        BackupPassword(importing, { vm.exportScope = "" }) { password ->
+        BackupPassword(importing, { vm.exportScope = "" }) { password, originals ->
             vm.pendingFile = (if (importing) command("import") else vm.exportCommand()).put("password",password)
+                .put("originals",originals)
             val scope = vm.exportScope
             vm.exportScope = ""
             if (importing) restore.launch(arrayOf("application/json","application/zip","application/x-zip-compressed","application/octet-stream"))
@@ -307,7 +313,13 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    items(turns, key = { it.getString("id") }) { ConversationTurn(vm, it) }
+                    items(turns, key = { it.getString("id") }) { turn ->
+                        ConversationTurn(vm, turn) { task, name ->
+                            vm.pendingFile = task
+                            try { attachment.launch(name) }
+                            catch (_: Exception) { vm.pendingFile=null; vm.error="无法打开保存位置选择器" }
+                        }
+                    }
                     if (sending) item { Turn(vm.draft, vm.partial.ifEmpty { "正在连接…" }) }
                 }
             }
@@ -358,7 +370,7 @@ class MainActivity : ComponentActivity() {
                                 {vm.view(p.getString("id"))},"编辑",{vm.edit(p)},idle)
                         }
                         Button({vm.edit(null)},enabled=idle) { Text("添加账号") }
-                        Text("支持 Native JSON 和旧版 My Grok ZIP。ZIP 仅导入当前分支的文本问答。",style=MaterialTheme.typography.bodySmall)
+                        Text("支持 Native JSON 和旧版 My Grok ZIP。保留问答版本，可选恢复旧附件。",style=MaterialTheme.typography.bodySmall)
                         Text("备份可加密，含对话及代理地址，不含密钥。导入会追加账号，重名自动编号。",style=MaterialTheme.typography.bodySmall)
                         Row {
                             TextButton({vm.exportScope="import"},enabled=idle){Text("导入备份")}

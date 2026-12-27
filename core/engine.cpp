@@ -26,11 +26,11 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
             Json chat={{"title",chats.get(1)},{"model",chats.get(2)},{"turns",Json::array()}};
             if(chats.get(3)=="1") chat["pinned"]=true;
             bound(chat);
-            Query turns(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id),id FROM turns WHERE chat=? ORDER BY id",{chats.get(0)});
+            Query turns(d,"SELECT q,a,(SELECT info FROM turn_info WHERE turn=turns.id),id,EXISTS(SELECT 1 FROM variants WHERE turn=turns.id) FROM turns WHERE chat=? ORDER BY id",{chats.get(0)});
             while(turns.next()){
                 Json t={{"q",turns.get(0)},{"a",turns.get(1)}};
                 if(!turns.get(2).empty()) t["info"]=parse(turns.get(2));
-                exportVersions(d,turns.get(3),t,originals,bytes);
+                if(turns.get(4)=="1") exportVersions(d,turns.get(3),t,originals,bytes);
                 bound(t);
                 chat["turns"].push_back(std::move(t));
             }

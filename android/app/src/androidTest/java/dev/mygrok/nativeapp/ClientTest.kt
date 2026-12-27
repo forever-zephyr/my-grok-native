@@ -60,7 +60,7 @@ class ClientTest {
         Assert.assertEquals("my-grok-encrypted", JSONObject(contents).getString("format"))
         val imported = b.invoke(path, ("LOCKED\ntemporary-test-fixture\n" + contents).encodeToByteArray())!!
         Assert.assertEquals(4, JSONObject(imported.decodeToString()).getJSONArray("accounts").length())
-        val chat = JSONObject("""{"title":"Notes","model":"model-new","turns":[{"q":"question","a":"**answer**"}]}""")
+        val chat = JSONObject("""{"title":"Notes","model":"model-new","turns":[{"q":"question","a":"**answer**","versions":{"a":{"selected":1,"items":[{"text":"Older reply"},{}]}}}]}""")
         profile.getJSONArray("chats").put(chat)
         val withChat = JSONObject(b.invoke(path, ("IMPORT\n" + file).encodeToByteArray())!!.decodeToString())
         val pin = command("pin",withChat.getString("owner"),withChat.getJSONArray("chats").getJSONObject(0).getString("id"))
@@ -71,5 +71,20 @@ class ClientTest {
         val md = b.invoke(path,("FILE\n" + transcript).encodeToByteArray())!!
         Assert.assertEquals(0,md.first().toInt())
         Assert.assertEquals("# Notes\n\n## 我\n\nquestion\n\n## Grok\n\n**answer**\n\n",md.decodeToString(1))
+        ui.runOnIdle {
+            androidx.lifecycle.ViewModelProvider(ui.activity)[Client::class.java].view(
+                pinned.getString("owner"),pinned.getString("chat"))
+        }
+        ui.waitUntil(15000) { ui.onAllNodesWithText("上一版").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("下一版").assertIsNotEnabled()
+        ui.onNodeWithText("上一版").performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithText("Older reply").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("下一版").performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithText("回复 · 2 / 2").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("对话设置").performClick()
+        ui.onNodeWithText("只导出当前对话").performScrollTo().performClick()
+        ui.onNodeWithText("包含已恢复的附件原件").performClick()
+        ui.onNodeWithText("明文导出").assertIsNotEnabled()
+        ui.onNodeWithText("取消").performClick()
     }
 }

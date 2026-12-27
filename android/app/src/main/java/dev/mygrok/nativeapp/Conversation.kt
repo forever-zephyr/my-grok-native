@@ -3,6 +3,7 @@ package dev.mygrok.nativeapp
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -52,19 +53,56 @@ import org.json.JSONObject
     SelectionContainer { Text(text) }
 }
 
-@Composable internal fun ConversationTurn(vm: Client, turn: JSONObject) {
+@Composable private fun Versions(vm: Client, turn: JSONObject, side: String, save: (JSONObject,String) -> Unit) {
+    val version = turn.optJSONObject("versions")?.optJSONObject(side) ?: return
+    val index = version.getInt("selected")
+    val count = version.getInt("count")
+    val idle = vm.busy.isEmpty()
+    fun task(op: String, target: Int) = command(op, vm.owner, vm.chat)
+        .put("turn",turn.getString("id")).put("side",side).put("index",target)
+    fun change(target: Int) {
+        vm.execute(task("version",target).put("before",vm.state.optString("before"))
+            .put("search",vm.state.optString("search")).put("page",vm.state.optInt("page")))
+    }
+    if (count > 1) {
+        val label = if (side == "q") "提问" else "回复"
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton({change(index-1)}, enabled=idle && index>0) { Text("上一版") }
+            Text("$label · ${index+1} / $count", style=MaterialTheme.typography.labelLarge)
+            TextButton({change(index+1)}, enabled=idle && index+1<count) { Text("下一版") }
+        }
+    }
+    val files = version.optJSONArray("files") ?: return
+    for (i in 0 until files.length()) {
+        val item = files.getJSONObject(i)
+        val name = item.getString("name")
+        val available = item.getBoolean("available")
+        Surface(onClick={save(task("attachment",index).put("file",i),name)},enabled=idle && available,
+            shape=MaterialTheme.shapes.large,color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                Text(name,Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text(if(available) "另存附件" else "仅名称",style=MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+@Composable internal fun ConversationTurn(vm: Client, turn: JSONObject, save: (JSONObject,String) -> Unit) {
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(Modifier.align(Alignment.End).fillMaxWidth(.88f), shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.primaryContainer) {
             SelectionContainer { Text(turn.getString("q"), Modifier.padding(16.dp)) }
         }
+        Versions(vm,turn,"q",save)
         val info = turn.optJSONObject("info")
         info?.optJSONArray("files")?.let { names ->
             Text("附件 · " + List(names.length()) { names.getString(it) }.joinToString("、"),
                 style=MaterialTheme.typography.labelMedium)
         }
         Response(turn)
+        Versions(vm,turn,"a",save)
         if (info != null) ResponseDetails(info)
         val available = vm.busy.isEmpty() && vm.current?.optBoolean("ready") == true
         Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -115,8 +153,9 @@ import org.json.JSONObject
     if (choices.size > 100) Text("已显示前 100 项，请输入关键词缩小范围")
 }
 
-@Composable internal fun BackupPassword(importing: Boolean, dismiss: () -> Unit, proceed: (String) -> Unit) {
+@Composable internal fun BackupPassword(importing: Boolean, dismiss: () -> Unit, proceed: (String,Boolean) -> Unit) {
     var password by remember { mutableStateOf("") }
+    var originals by remember { mutableStateOf(false) }
     var again by remember { mutableStateOf("") }
     val valid = password.isEmpty() || password.encodeToByteArray().size in 12..256
     val match = importing || password.isEmpty() || password == again
@@ -125,17 +164,26 @@ import org.json.JSONObject
     AlertDialog(onDismissRequest = dismiss,
         title = { Text(if (importing) "导入备份" else "备份保护") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (importing) "加密备份请输入密码。普通 JSON 和旧版 ZIP 请留空。旧版只导入当前分支的文本问答。"
+            Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (importing) "加密备份请输入密码。普通 JSON 和旧版 ZIP 请留空。旧版会导入可用的问答版本。"
                      else "建议设置密码。留空将导出明文对话。请妥善保管密码，遗忘后无法找回。")
                 OutlinedTextField(password,{password=it}, singleLine=true, label={Text("备份密码（可选）")},
                     keyboardOptions=keyboard, visualTransformation=mask, isError=!valid)
                 if(!valid) Text("密码长度须为 12 至 256 个 UTF-8 字节")
                 if(!importing && password.isNotEmpty()) OutlinedTextField(again,{again=it}, singleLine=true,
                     label={Text("确认密码")},keyboardOptions=keyboard,visualTransformation=mask,isError=again.isNotEmpty() && !match)
+                Surface(onClick={originals=!originals},shape=MaterialTheme.shapes.large,
+                    color=MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Text(if(importing) "恢复备份中的附件原件" else "包含已恢复的附件原件",Modifier.weight(1f))
+                        Checkbox(originals,onCheckedChange=null)
+                    }
+                }
+                if(originals) Text(if(importing) "合计最多 8 MiB。原件明文保存在应用本地，不会自动上传。"
+                    else "附件合计最多 8 MiB，必须设置备份密码。",style=MaterialTheme.typography.bodySmall)
             }
         },
-        confirmButton = { TextButton({proceed(password)}, enabled=valid && match){
+        confirmButton = { TextButton({proceed(password,originals)}, enabled=valid && match && (importing || !originals || password.isNotEmpty())){
             Text(if(importing) "选择文件" else if(password.isEmpty()) "明文导出" else "加密导出")
         }},
         dismissButton = { TextButton(dismiss){Text("取消")} })

@@ -21,7 +21,7 @@ namespace fs = std::filesystem;
 enum Control {
     Accounts=100, Add, Edit, History, Prev, Next, NewChat, DeleteChat, PinChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
-    SwitchModel, Favorite, Earlier, Latest, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
+    SwitchModel, Favorite, Earlier, Latest, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
 };
 constexpr UINT Finished=WM_APP+1;
@@ -41,7 +41,7 @@ std::vector<fs::path> attachments;
 std::set<Text> enabledTools;
 void stopSpeech();
 const Json& current();
-Text pending;
+Text pending, selectedVersionTurn;
 Json completed;
 int dpi=96;
 int px(int n){return MulDiv(n,dpi,96);}
@@ -158,8 +158,12 @@ void layout(){
         EnableWindow(controls[Earlier],!busy && state.value("older",false));
         EnableWindow(controls[Latest],!busy && !from(state,"before").empty());
         place(Log,x,paging?132:96,right,h-(paging?371:335));
-        place(Attach,x,h-231,88,32);place(ToolsButton,x+94,h-231,120,32);
-        place(Dictate,x+220,h-231,93,32);place(ReadAloud,x+319,h-231,93,32);
+        place(Attach,x,h-231,80,32);place(ToolsButton,x+86,h-231,99,32);
+        place(Dictate,x+191,h-231,61,32);place(ReadAloud,x+258,h-231,62,32);
+        place(Versions,x+326,h-231,96,32);
+        auto selected=msg(TurnList,CB_GETCURSEL);
+        EnableWindow(controls[Versions],!busy && anchor.empty() && selected>=0 && size_t(selected)<state.at("turns").size()
+                     && state["turns"][size_t(selected)].contains("versions"));
         place(TurnList,x,h-189,right-315,250);
         place(EditTurn,w-324,h-191,67,34);place(Regenerate,w-251,h-191,89,34);
         place(CopyTurn,w-156,h-191,60,34);place(CancelFork,w-90,h-191,74,34);
@@ -231,11 +235,25 @@ void render(){
     msg(Log,WM_SETREDRAW,FALSE);
     if(p.empty()) append("欢迎使用 My Grok\n\n选择「添加账号」，使用自己的 Grok API Key 开始对话，也可以导入已有备份。\n\nAPI 独立计费。");
     else if(state.at("turns").empty()) append(p.value("ready",false)?"新对话将绑定当前账号和模型。":"请编辑账号，核对代理并填写 API Key。");
-    int index=0;
+    int index=0,focusRow=-1;
+    CHARRANGE focus{};
     for(auto& t:state.at("turns")){
+        if(from(t,"id")==selectedVersionTurn){
+            focusRow=index;
+            msg(Log,EM_EXGETSEL,0,(LPARAM)&focus);
+        }
         auto title=std::to_wstring(++index)+L" · "+wide(from(t,"q")).substr(0,64);
         msg(TurnList,CB_ADDSTRING,0,(LPARAM)title.c_str());
-        append("我\r\n","label");append(from(t,"q")+"\r\n\r\n");append("Grok\r\n","label");
+        auto heading=[&](const char* side,Text label){
+            if(t.contains("versions") && t["versions"].contains(side)){
+                const auto& v=t["versions"][side];
+                if(v["count"]>1) label+=" · 第 "+std::to_string(v["selected"].get<int>()+1)+" / "+v["count"].dump()+" 版";
+                if(v.contains("files")) for(auto& file:v["files"])
+                    label+="\r\n"+Text(file.at("available").get<bool>()?"可另存 · ":"仅名称 · ")+from(file,"name");
+            }
+            append(label+"\r\n","label");
+        };
+        heading("q","我");append(from(t,"q")+"\r\n\r\n");heading("a","Grok");
         if(t.contains("spans")){
             for(auto& run:t.at("spans")) append(run[1].get<Text>(),run[0].get<Text>());
         }else append(from(t,"a"));
@@ -254,7 +272,9 @@ void render(){
         }
         append("\r\n\r\n");
     }
-    if(index) msg(TurnList,CB_SETCURSEL,index-1);
+    if(index) msg(TurnList,CB_SETCURSEL,focusRow<0?index-1:focusRow);
+    if(focusRow>=0) msg(Log,EM_EXSETSEL,0,(LPARAM)&focus);
+    selectedVersionTurn.clear();
     msg(Log,WM_SETREDRAW,TRUE);msg(Log,EM_SCROLLCARET);
     InvalidateRect(controls[Log],nullptr,TRUE);
     layout();
@@ -278,7 +298,18 @@ fs::path choose(bool save,bool markdown=false){
     dialog.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
     return (save?GetSaveFileNameW(&dialog):GetOpenFileNameW(&dialog))?fs::path(buf):fs::path{};
 }
-void writeBackup(const fs::path& file,const std::string& contents){
+fs::path chooseAttachment(const Text& name){
+    wchar_t buf[32768]{};
+    auto suggested=wide("恢复-"+name);
+    lstrcpynW(buf,suggested.c_str(),32768);
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.hwndOwner=win;dialog.lpstrFile=buf;dialog.nMaxFile=32768;
+    dialog.lpstrTitle=L"另存附件 · 请确认来源可信后再打开";
+    dialog.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_OVERWRITEPROMPT;
+    return GetSaveFileNameW(&dialog)?fs::path(buf):fs::path{};
+}
+template<class Buffer>
+void writeBackup(const fs::path& file,const Buffer& contents){
     auto temp=file.wstring()+L".tmp";
     HANDLE f=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(f==INVALID_HANDLE_VALUE) throw Error{"无法创建备份临时文件"};
@@ -293,6 +324,7 @@ void begin(Json cmd,fs::path file={}){
     if(busy) return;
     stopSpeech();
     operation=from(cmd,"op");busy=true;stop=false;pending.clear();
+    if(operation=="version") selectedVersionTurn=from(cmd,"turn");
     if(operation=="send"){
         set(Send,"停止");
         if(state.at("turns").empty()) set(Log,"");
@@ -312,9 +344,12 @@ void begin(Json cmd,fs::path file={}){
                 if(!input.eof() || input.bad()) throw Error{"无法读取备份"};
                 bytes.resize(size_t(input.gcount()));
                 auto password=from(cmd,"password");
-                raw=(password.empty()?"IMPORT\n":"LOCKED\n"+password+"\n")+bytes;
+                raw=(cmd.value("originals",false)?"MEDIA!\n"+password+"\n":
+                     password.empty()?"IMPORT\n":"LOCKED\n"+password+"\n")+bytes;
             }
             completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop,https,media::read(paths));
+            if(operation=="attachment" && completed.contains("bytes"))
+                writeBackup(file,completed.at("bytes").get_binary());
             if(operation=="transcript" && completed.contains("markdown"))
                 writeBackup(file,completed.at("markdown").get_ref<const Text&>());
             if(operation=="export" && completed.contains("backup")) writeBackup(file,completed.at("backup").dump());
@@ -339,6 +374,7 @@ void finish(){
         } else populateModels(value(ActiveModel));
         set(Status,"已加载可用模型，可输入关键词筛选");
     }else if(operation=="export") set(Status,"备份已保存，不含 API Key");
+    else if(operation=="attachment") set(Status,"附件已另存，请确认来源可信后再打开");
     else if(operation=="transcript") set(Status,"已保存 Markdown 明文对话");
     else{
         bool accountChanged=operation=="save" || operation=="logout" || completed.at("owner")!=state.at("owner");
@@ -349,6 +385,8 @@ void finish(){
         }
         state=std::move(completed);settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();
         set(Status,operation=="import"?"已追加导入，请核对代理并补填 API Key":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   普通发送继续最新对话");
+        if(operation=="import" && state.contains("summary"))
+            MessageBoxW(win,wide(from(state,"summary")).c_str(),L"导入完成",MB_ICONINFORMATION);
         if(state.contains("warning")) MessageBoxW(win,wide(from(state,"warning")).c_str(),L"My Grok",MB_ICONWARNING);
         SetFocus(controls[Draft]);
     }
@@ -361,6 +399,7 @@ bool confirm(const wchar_t* text){
 struct BackupPrompt {
     bool save;
     Text password;
+    bool originals=false;
 };
 INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     if(message==WM_INITDIALOG){
@@ -370,7 +409,10 @@ INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
             L"备份含对话和代理地址。密码至少 12 字节，遗忘无法找回。留空将导出明文。":
             L"加密备份请填写密码。普通 JSON 或旧版 ZIP 请留空。");
         for(int id:{502,504}) SendDlgItemMessageW(dialog,id,EM_SETLIMITTEXT,256,0);
-        if(!request.save) for(int id:{503,504}) ShowWindow(GetDlgItem(dialog,id),SW_HIDE);
+        if(!request.save){
+            for(int id:{503,504}) ShowWindow(GetDlgItem(dialog,id),SW_HIDE);
+            SetDlgItemTextW(dialog,505,L"恢复附件原件（最多 8 MiB，明文存于本机）");
+        }
         return TRUE;
     }
     if(message!=WM_COMMAND) return FALSE;
@@ -379,10 +421,15 @@ INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     auto& request=*reinterpret_cast<BackupPrompt*>(GetWindowLongPtrW(dialog,DWLP_USER));
     wchar_t first[257]{},second[257]{};
     GetDlgItemTextW(dialog,502,first,257);GetDlgItemTextW(dialog,504,second,257);
+    request.originals=IsDlgButtonChecked(dialog,505)==BST_CHECKED;
     request.password=utf8(first);
     bool mismatch=request.save && wcscmp(first,second)!=0;
     bool invalid=first[0] && (request.password.size()<12 || request.password.size()>256);
     SecureZeroMemory(first,sizeof(first));SecureZeroMemory(second,sizeof(second));
+    if(request.save && request.originals && request.password.empty()){
+        MessageBoxW(dialog,L"包含原件时必须设置备份密码。",L"My Grok",MB_ICONWARNING);
+        return TRUE;
+    }
     if(mismatch || invalid){
         MessageBoxW(dialog,mismatch?L"两次密码输入不一致":L"密码须为 12 至 256 个 UTF-8 字节",L"My Grok",MB_ICONWARNING);
         return TRUE;
@@ -397,6 +444,55 @@ void action(int id,int code){
     auto owner=from(state,"owner"),chat=from(state,"chat");
     int page=state.at("page").get<int>();
     switch(id){
+    case TurnList:
+        if(code==CBN_SELCHANGE) layout();
+        break;
+    case Versions:{
+        auto row=msg(TurnList,CB_GETCURSEL);
+        if(row<0 || size_t(row)>=state["turns"].size() || !anchor.empty()) break;
+        auto& turn=state["turns"][size_t(row)];
+        if(!turn.contains("versions")) break;
+        stopSpeech();
+        HMENU popup=CreatePopupMenu();
+        std::vector<Json> choices;
+        for(auto side:{"q","a"}){
+            if(!turn["versions"].contains(side)) continue;
+            const auto& v=turn["versions"][side];
+            int pos=v["selected"],count=v["count"];
+            Wide label=side[0]=='q'?L"提问":L"回复";
+            label+=L" "+std::to_wstring(pos+1)+L" / "+std::to_wstring(count);
+            AppendMenuW(popup,MF_GRAYED,0,label.c_str());
+            Json cmd={{"op","version"},{"owner",owner},{"chat",chat},{"turn",turn["id"]},{"side",side},
+                      {"before",from(state,"before")},{"page",page},{"search",from(state,"search")}};
+            if(count>1) for(int step:{-1,1}){
+                cmd["index"]=pos+step;
+                choices.push_back(cmd);
+                AppendMenuW(popup,MF_STRING|((pos+step<0 || pos+step>=count)?MF_GRAYED:0),
+                            choices.size(),step<0?L"上一版":L"下一版");
+            }
+            if(!v.contains("files")) continue;
+            int n=0;
+            for(const auto& file:v["files"]){
+                cmd["op"]="attachment";cmd["index"]=pos;cmd["file"]=n++;
+                cmd["name"]=file["name"];
+                choices.push_back(cmd);
+                bool available=file.at("available").get<bool>();
+                auto name=wide(from(file,"name"));
+                for(auto& c:name) if(c==L'&') c=L'＆';
+                auto text=(available?L"另存 · ":L"仅名称 · ")+name;
+                AppendMenuW(popup,MF_STRING|(available?0:MF_GRAYED),choices.size(),text.c_str());
+            }
+        }
+        auto chosen=media::menu(win,controls[Versions],popup);
+        if(chosen<1 || size_t(chosen)>choices.size()) break;
+        auto& cmd=choices[size_t(chosen-1)];
+        if(cmd["op"]=="version") begin(cmd);
+        else {
+            auto file=chooseAttachment(from(cmd,"name"));
+            if(!file.empty()) begin(cmd,file);
+        }
+        break;
+    }
     case Attach:
         stopSpeech();media::pick(win,controls[Attach],attachments);mediaLabels();
         set(Status,attachments.empty()?"未选择附件":"点击附件可移除。每次最多 4 个，共 8 MiB。");
@@ -460,8 +556,9 @@ void action(int id,int code){
         anchor=from(turn,"id");
         set(Draft,from(turn,"q"));set(Send,"发分支");layout();SetFocus(controls[Draft]);
         set(Status,"发送将创建新分支，原对话保留。点击「取消」可恢复草稿");
-        if(turn.contains("info") && turn["info"].contains("files"))
-            set(Status,"历史只保留附件名称，请重新选择所需文件后发送");
+        if((turn.contains("info") && turn["info"].contains("files")) ||
+           (turn.contains("versions") && turn["versions"].contains("q") && turn["versions"]["q"].contains("files")))
+            set(Status,"附件不会自动重发，请重新选择所需文件后发送");
         else if(id==Regenerate && attachments.empty() && enabledTools.empty()) action(Send,BN_CLICKED);
         break;
     }
@@ -491,7 +588,7 @@ void action(int id,int code){
         break;
     case Import:case Export:{
         bool save=id==Export;
-        if(!save && !confirm(L"导入会追加账号。旧版 ZIP 仅迁移当前分支的文本问答。补填密钥前请核对代理。继续？")) break;
+        if(!save && !confirm(L"导入会追加账号。旧版 ZIP 会恢复可用的问答版本。补填密钥前请核对代理。继续？")) break;
         int scope=1;
         if(save){
             HMENU choices=CreatePopupMenu();
@@ -516,7 +613,7 @@ void action(int id,int code){
         if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(500),win,passwordDialog,(LPARAM)&prompt)!=IDOK) break;
         auto file=choose(save);
         if(!file.empty()) begin({{"op",save?"export":"import"},{"owner",scope>=2?owner:""},{"chat",scope==3?chat:""},
-                                 {"password",prompt.password}},file);
+                                 {"password",prompt.password},{"originals",prompt.originals}},file);
         break;
     }
     case Accounts:
@@ -572,7 +669,7 @@ void initialize(){
     button(ModelList,L"刷新");button(SwitchModel,L"切换");button(Favorite,L"收藏");
     create(TurnList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP|WS_VSCROLL);
     button(Earlier,L"查看更早消息");button(Latest,L"回到最新");
-    button(Attach,L"＋ 附件");button(ToolsButton,L"联网与工具");button(Dictate,L"听写");button(ReadAloud,L"朗读");
+    button(Attach,L"＋ 附件");button(ToolsButton,L"联网与工具");button(Dictate,L"听写");button(ReadAloud,L"朗读");button(Versions,L"版本/附件");
     button(EditTurn,L"编辑");button(Regenerate,L"重新生成");button(CopyTurn,L"复制");button(CancelFork,L"取消");
     create(Log,MSFTEDIT_CLASS,L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,true);
     msg(Log,EM_SETLIMITTEXT,5000000);
@@ -703,6 +800,16 @@ int launch(HINSTANCE instance,int show){
         begin({{"op","logout"},{"owner",state.at("owner")}});
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && !current().value("ready",true) && attachments.empty() && enabledTools.empty();
+        auto imported=run(path,R"(IMPORT
+{"format":"my-grok-native","version":1,"accounts":[{"name":"Legacy","model":"fast","proxy":"","chats":[{"title":"Test","model":"fast","turns":[{"q":"Question","a":"Current","versions":{"a":{"selected":1,"items":[{"text":"Earlier reply"},{}]}}}]}]}]})",protect,{},stop);
+        if(!imported.contains("chats")) return 8;
+        begin({{"op","view"},{"owner",imported["owner"]},{"chat",imported["chats"][0]["id"]}});
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && IsWindowEnabled(controls[Versions]) && value(Log).find("第 2 / 2 版")!=Text::npos;
+        begin({{"op","version"},{"owner",state.at("owner")},{"chat",state.at("chat")},
+               {"turn",state.at("turns")[0]["id"]},{"side","a"},{"index",0}});
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && value(Log).find("Earlier reply")!=Text::npos && msg(TurnList,CB_GETCURSEL)==0;
         set(Log,"");
         append("中文回复","heading");
         saved=saved && value(Log).find("中文回复")!=Text::npos;
