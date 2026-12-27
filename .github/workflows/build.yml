@@ -41,6 +41,9 @@ jobs:
           ./tools/windows-imports.ps1
           Copy-Item -Path build/MyGrok.exe, LICENSE, README.md -Destination package
           Copy-Item -Recurse deps/notices package
+          Get-ChildItem $env:LLVM_MINGW_ROOT -File -Filter 'LICENSE*' | Copy-Item -Destination package/notices
+          python tools/sbom.py package/MyGrok.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Windows SBOM failed' }
           (Get-FileHash package/MyGrok.exe -Algorithm SHA256).Hash | Set-Content package/MyGrok.exe.sha256
           Get-Item package/MyGrok.exe | Select-Object Name, Length
       - if: runner.os == 'Windows'
@@ -84,6 +87,7 @@ jobs:
           tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$tools" verify --verbose package/MyGrok-arm64.apk
           cp LICENSE README.md package/
+          python tools/sbom.py package/MyGrok-arm64.apk
           cd package
           sha256sum MyGrok-arm64.apk > MyGrok-arm64.apk.sha256
           stat -c '%n %s bytes' MyGrok-arm64.apk

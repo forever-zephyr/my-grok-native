@@ -16,7 +16,7 @@ $bin = Join-Path $root 'bin'
 $bin | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 "LLVM_MINGW_ROOT=$root" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 $env:PATH = "$bin;$env:PATH"
-$prefix = "$bin\x86_64-w64-mingw32"
+$prefix = "$bin/x86_64-w64-mingw32".Replace('\','/')
 & "$prefix-clang++.exe" --version
 cmake -G Ninja -S . -B build "-DCMAKE_C_COMPILER=$prefix-clang.exe" "-DCMAKE_CXX_COMPILER=$prefix-clang++.exe" "-DCMAKE_RC_COMPILER=$prefix-windres.exe" -DCMAKE_BUILD_TYPE=MinSizeRel -DMYGROK_LLVM_MINGW=ON
 if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }

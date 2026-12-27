@@ -79,7 +79,7 @@ tasks.register("runtimeInventory") {
             }
             val hash = checksum.digest().joinToString("") { "%02x".format(it) }
             listOf(id.group,id.name,id.version,artifact.file.name,hash).joinToString("\t")
-        }.sorted()
+        }.distinct().sorted()
         check(lines.isNotEmpty())
         check(runtime.files == modules.map { it.file }.toSet()) { "Untracked release dependency" }
         destination.get().asFile.apply {
