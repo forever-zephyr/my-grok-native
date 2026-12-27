@@ -5,6 +5,7 @@
 #include <shlobj.h>
 #include <wincrypt.h>
 #include "engine.hpp"
+#include "conversation.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -18,7 +19,8 @@ using Wide = std::wstring;
 namespace fs = std::filesystem;
 enum Control {
     Accounts=100, Add, Edit, History, Prev, Next, NewChat, DeleteChat, Import, Export,
-    Header, Log, Draft, Send, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
+    Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
+    SwitchModel, Favorite, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
 };
 constexpr UINT Finished=WM_APP+1;
@@ -26,7 +28,9 @@ HWND win,controls[End]{};
 HFONT font;
 Json state={{"accounts",Json::array()},{"chats",Json::array()},{"turns",Json::array()},
             {"owner",""},{"chat",""},{"page",0},{"more",false}};
-Text path,editing,operation;
+Text path,editing,operation,anchor,beforeEdit;
+Json catalog=Json::array();
+bool refreshing=false;
 bool settings=false,busy=false,closing=false,smoke=false;
 std::thread worker;
 std::atomic_bool stop{false};
@@ -55,15 +59,16 @@ Text value(int id){
 }
 void set(int id,const Text& s){SetWindowTextW(controls[id],wide(s).c_str());}
 LRESULT msg(int id,UINT m,WPARAM a=0,LPARAM b=0){return SendMessageW(controls[id],m,a,b);}
-void append(const Text& s){
+void append(const Text& s,const Text& style="plain"){
     Wide text;
     for(auto c:wide(s)){
         if(c==L'\n' && (text.empty() || text.back()!=L'\r')) text+=L'\r';
         text+=c;
     }
     msg(Log,EM_SETSEL,-1,-1);
+    conversation::format(controls[Log],style);
     msg(Log,EM_REPLACESEL,FALSE,reinterpret_cast<LPARAM>(text.c_str()));
-    msg(Log,EM_SCROLLCARET);
+    if(busy) msg(Log,EM_SCROLLCARET);
 }
 Text protect(bool seal,const Text& id,const Text& input){
     DATA_BLOB data{DWORD(input.size()),(BYTE*)input.data()},extra{DWORD(id.size()),(BYTE*)id.data()},out{};
@@ -97,7 +102,7 @@ void layout(){
     for(int i=Accounts;i<End;++i) {
         bool show=i==Status || (settings?i>=NameLabel:i<Status);
         ShowWindow(controls[i],show?SW_SHOW:SW_HIDE);
-        bool canStop=(i==Send && operation=="send") || (i==Fetch && operation=="models");
+        bool canStop=(i==Send && operation=="send") || ((i==Fetch || i==ModelList) && operation=="models");
         EnableWindow(controls[i],!busy || canStop || i==Log || i==Status);
     }
     place(Status,16,h-32,w-32,26);
@@ -121,15 +126,27 @@ void layout(){
         place(Accounts,14,16,side,320);
         place(Add,14,55,120,34);place(Edit,142,55,120,34);
         place(NewChat,14,101,side,36);
-        place(History,14,147,side,h-321);
+        place(SearchText,14,147,182,30);place(SearchButton,202,146,60,32);
+        place(History,14,185,side,h-359);
         place(Prev,14,h-166,120,32);place(Next,142,h-166,120,32);
         place(DeleteChat,14,h-128,side,32);
         place(Import,14,h-82,120,34);place(Export,142,h-82,120,34);
-        place(Header,x,18,w-x-16,28);
-        place(Log,x,55,w-x-16,h-205);
+        int right=w-x-16;
+        place(ChatTitle,x,15,right-204,30);place(RenameTitle,w-214,14,78,32);
+        place(Header,w-128,19,112,24);
+        place(ActiveModel,x,56,right-245,300);place(SwitchModel,w-254,54,68,32);
+        place(Favorite,w-180,54,82,32);place(ModelList,w-92,54,76,32);
+        place(Log,x,96,right,h-295);
+        place(TurnList,x,h-189,right-315,250);
+        place(EditTurn,w-324,h-191,67,34);place(Regenerate,w-251,h-191,89,34);
+        place(CopyTurn,w-156,h-191,60,34);place(CancelFork,w-90,h-191,74,34);
         place(Draft,x,h-138,w-x-120,90);place(Send,w-108,h-138,92,90);
         bool any=!from(state,"owner").empty();
-        for(int id:{Edit,NewChat,Export,Draft}) EnableWindow(controls[id],!busy && any);
+        for(int id:{ChatTitle,RenameTitle,TurnList,EditTurn,Regenerate,CopyTurn})
+            EnableWindow(controls[id],!busy && !from(state,"chat").empty());
+        EnableWindow(controls[CancelFork],!busy && !anchor.empty());
+        EnableWindow(controls[ModelList],any && (!busy || operation=="models"));
+        for(int id:{Edit,NewChat,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite}) EnableWindow(controls[id],!busy && any);
         EnableWindow(controls[Send],any && (!busy || operation=="send"));
         EnableWindow(controls[DeleteChat],!busy && !from(state,"chat").empty());
         EnableWindow(controls[Prev],!busy && state.at("page").get<int>()>0);
@@ -140,6 +157,31 @@ const Json& current(){
     for(auto& p:state.at("accounts")) if(p.at("id")==state.at("owner")) return p;
     static const Json none=Json::object();
     return none;
+}
+bool starred(const Text& model) {
+    return state.contains("favorites") && std::find(state["favorites"].begin(),state["favorites"].end(),model)!=state["favorites"].end();
+}
+void populateModels(const Text& model,bool filtering=false){
+    if(refreshing) return;
+    refreshing=true;
+    msg(ActiveModel,CB_RESETCONTENT);
+    auto lower=[](Text s){
+        for(char& c:s) if(c>='A' && c<='Z') c=char(c+32);
+        return s;
+    };
+    auto add=[&](const Text& id){
+        if(filtering && lower(id).find(lower(model))==Text::npos) return;
+        auto text=wide(id);
+        if(msg(ActiveModel,CB_FINDSTRINGEXACT,-1,(LPARAM)text.c_str())==CB_ERR)
+            msg(ActiveModel,CB_ADDSTRING,0,(LPARAM)text.c_str());
+    };
+    if(state.contains("favorites")) for(auto& id:state["favorites"]) add(id.get<Text>());
+    add(from(current(),"model"));
+    if(!filtering) add(model);
+    for(auto& id:catalog) add(id.get<Text>());
+    set(ActiveModel,model);
+    set(Favorite,starred(model)?"取消收藏":"收藏");
+    refreshing=false;
 }
 void render(){
     msg(Accounts,CB_RESETCONTENT);msg(History,LB_RESETCONTENT);
@@ -157,10 +199,27 @@ void render(){
     auto& p=current();
     Text model=from(state,"model");
     if(model.empty()) model=from(p,"model");
-    set(Header,p.empty()?"My Grok Native":model+(from(p,"proxy").empty()?"   ·   直连":"   ·   独立代理"));
+    set(Header,p.empty()?"My Grok":(from(p,"proxy").empty()?"直连":"独立代理"));
+    set(ChatTitle,from(state,"chat").empty()?"新对话":from(state,"title"));
+    set(SearchText,from(state,"search"));
+    populateModels(model);
+    msg(TurnList,CB_RESETCONTENT);
+    msg(Log,WM_SETREDRAW,FALSE);
     if(p.empty()) append("欢迎使用 My Grok\n\n选择「添加账号」，使用自己的 Grok API Key 开始对话，也可以导入已有备份。\n\nAPI 独立计费。");
     else if(state.at("turns").empty()) append(p.value("ready",false)?"新对话将绑定当前账号和模型。":"请编辑账号，核对代理并填写 API Key。");
-    for(auto& t:state.at("turns")) append("我\r\n"+from(t,"q")+"\r\n\r\nGrok\r\n"+from(t,"a")+"\r\n\r\n");
+    int index=0;
+    for(auto& t:state.at("turns")){
+        auto title=std::to_wstring(++index)+L" · "+wide(from(t,"q")).substr(0,64);
+        msg(TurnList,CB_ADDSTRING,0,(LPARAM)title.c_str());
+        append("我\r\n","label");append(from(t,"q")+"\r\n\r\n");append("Grok\r\n","label");
+        if(t.contains("spans")){
+            for(auto& run:t.at("spans")) append(run[1].get<Text>(),run[0].get<Text>());
+        }else append(from(t,"a"));
+        append("\r\n\r\n");
+    }
+    if(index) msg(TurnList,CB_SETCURSEL,index-1);
+    msg(Log,WM_SETREDRAW,TRUE);msg(Log,EM_SCROLLCARET);
+    InvalidateRect(controls[Log],nullptr,TRUE);
     layout();
 }
 void editor(bool existing){
@@ -176,7 +235,7 @@ void editor(bool existing){
 fs::path choose(bool save){
     wchar_t buf[32768]=L"my-grok.json";
     OPENFILENAMEW dialog{sizeof(dialog)};
-    dialog.hwndOwner=win;dialog.lpstrFilter=L"JSON 文件\0*.json\0\0";dialog.lpstrFile=buf;
+    dialog.hwndOwner=win;dialog.lpstrFilter=save?L"JSON 文件\0*.json\0\0":L"备份文件\0*.json;*.zip\0\0";dialog.lpstrFile=buf;
     dialog.nMaxFile=32768;dialog.lpstrDefExt=L"json";
     dialog.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
     return (save?GetSaveFileNameW(&dialog):GetOpenFileNameW(&dialog))?fs::path(buf):fs::path{};
@@ -200,7 +259,7 @@ void begin(Json cmd,fs::path file={}){
         if(state.at("turns").empty()) set(Log,"");
         append("我\r\n"+from(cmd,"text")+"\r\n\r\nGrok\r\n");
     }
-    if(operation=="models") set(Fetch,"停止");
+    if(operation=="models") set(settings?Fetch:ModelList,"停止");
     set(Status,"正在处理…");layout();
     SetTimer(win,1,65,nullptr);
     worker=std::thread([cmd=std::move(cmd),file]{
@@ -213,7 +272,8 @@ void begin(Json cmd,fs::path file={}){
                 input.read(bytes.data(),std::streamsize(bytes.size()));
                 if(!input.eof() || input.bad()) throw Error{"无法读取备份"};
                 bytes.resize(size_t(input.gcount()));
-                raw="IMPORT\n"+bytes;
+                auto password=from(cmd,"password");
+                raw=(password.empty()?"IMPORT\n":"LOCKED\n"+password+"\n")+bytes;
             }
             completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop);
             if(operation=="export" && completed.contains("backup")) writeBackup(file,completed.at("backup").dump());
@@ -225,35 +285,115 @@ void begin(Json cmd,fs::path file={}){
 void finish(){
     worker.join();busy=false;KillTimer(win,1);
     if(closing){DestroyWindow(win);return;}
-    set(Send,"发送");set(Fetch,"获取模型");
+    set(Send,anchor.empty()?"发送":"发分支");set(Fetch,"获取模型");set(ModelList,"刷新");
     if(completed.contains("error")){
         if(!settings) render();
         set(Status,from(completed,"error"));
     }else if(operation=="models"){
-        auto previous=value(Model);msg(Model,CB_RESETCONTENT);
-        for(auto& id:completed.at("models")) msg(Model,CB_ADDSTRING,0,(LPARAM)wide(id.get<Text>()).c_str());
-        set(Model,previous);set(Status,"已加载模型，请从下拉列表选择");
+        catalog=completed.at("models");
+        if(settings){
+            auto previous=value(Model);msg(Model,CB_RESETCONTENT);
+            for(auto& id:catalog) msg(Model,CB_ADDSTRING,0,(LPARAM)wide(id.get<Text>()).c_str());
+            set(Model,previous);
+        } else populateModels(value(ActiveModel));
+        set(Status,"已加载可用模型，可输入关键词筛选");
     }else if(operation=="export") set(Status,"备份已保存，不含 API Key");
     else{
-        if(operation=="send" || completed.at("owner")!=state.at("owner") || completed.at("chat")!=state.at("chat")) set(Draft,"");
+        if(completed.at("owner")!=state.at("owner")) catalog=Json::array();
+        if(operation=="send" || completed.at("owner")!=state.at("owner") || completed.at("chat")!=state.at("chat")){
+            anchor.clear();beforeEdit.clear();set(Draft,"");set(Send,"发送");
+        }
         state=std::move(completed);settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();
         set(Status,operation=="import"?"已追加导入，请核对代理并补填 API Key":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   仅显示最近 50 轮");
         SetFocus(controls[Draft]);
     }
     completed.clear();layout();
-    if(operation=="models" && settings) msg(Model,CB_SHOWDROPDOWN,TRUE);
+    if(operation=="models" && !catalog.empty()) msg(settings?Model:ActiveModel,CB_SHOWDROPDOWN,TRUE);
 }
 bool confirm(const wchar_t* text){
     return MessageBoxW(win,text,L"My Grok",MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2)==IDYES;
 }
+struct BackupPrompt {
+    bool save;
+    Text password;
+};
+INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
+    if(message==WM_INITDIALOG){
+        SetWindowLongPtrW(dialog,DWLP_USER,lp);
+        auto& request=*reinterpret_cast<BackupPrompt*>(lp);
+        SetDlgItemTextW(dialog,501,request.save?
+            L"输入至少 12 字节的密码即可加密。留空将导出明文，请妥善保管。忘记密码无法恢复。":
+            L"加密备份请填写密码。普通 JSON 或旧版 ZIP 请留空。");
+        for(int id:{502,504}) SendDlgItemMessageW(dialog,id,EM_SETLIMITTEXT,256,0);
+        if(!request.save) for(int id:{503,504}) ShowWindow(GetDlgItem(dialog,id),SW_HIDE);
+        return TRUE;
+    }
+    if(message!=WM_COMMAND) return FALSE;
+    if(LOWORD(wp)==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
+    if(LOWORD(wp)!=IDOK) return FALSE;
+    auto& request=*reinterpret_cast<BackupPrompt*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    wchar_t first[257]{},second[257]{};
+    GetDlgItemTextW(dialog,502,first,257);GetDlgItemTextW(dialog,504,second,257);
+    request.password=utf8(first);
+    bool mismatch=request.save && wcscmp(first,second)!=0;
+    bool invalid=first[0] && (request.password.size()<12 || request.password.size()>256);
+    SecureZeroMemory(first,sizeof(first));SecureZeroMemory(second,sizeof(second));
+    if(mismatch || invalid){
+        MessageBoxW(dialog,mismatch?L"两次密码输入不一致":L"密码须为 12 至 256 个 UTF-8 字节",L"My Grok",MB_ICONWARNING);
+        return TRUE;
+    }
+    EndDialog(dialog,IDOK);return TRUE;
+}
 void action(int id,int code){
     if(busy){
-        if((id==Send && operation=="send") || (id==Fetch && operation=="models")){stop=true;set(Status,"正在停止…");}
+        if((id==Send && operation=="send") || ((id==Fetch || id==ModelList) && operation=="models")){stop=true;set(Status,"正在停止…");}
         return;
     }
     auto owner=from(state,"owner"),chat=from(state,"chat");
     int page=state.at("page").get<int>();
     switch(id){
+    case SearchButton:begin({{"op","view"},{"owner",owner},{"chat",chat},{"search",value(SearchText)}});break;
+    case RenameTitle:begin({{"op","rename"},{"owner",owner},{"chat",chat},{"title",value(ChatTitle)}});break;
+    case ModelList:begin({{"op","models"},{"owner",owner}});break;
+    case ActiveModel:
+        if(code==CBN_EDITCHANGE && !refreshing){
+            auto input=value(ActiveModel);
+            auto selection=msg(ActiveModel,CB_GETEDITSEL);
+            populateModels(input,true);
+            msg(ActiveModel,CB_SHOWDROPDOWN,TRUE);
+            msg(ActiveModel,CB_SETEDITSEL,0,selection);
+        }
+        if(code==CBN_SELCHANGE){
+            int item=int(msg(ActiveModel,CB_GETCURSEL));
+            if(item>=0){
+                Wide label(size_t(msg(ActiveModel,CB_GETLBTEXTLEN,item))+1,0);
+                msg(ActiveModel,CB_GETLBTEXT,item,(LPARAM)label.data());
+                label.resize(wcslen(label.c_str()));
+                set(Favorite,starred(utf8(label))?"取消收藏":"收藏");
+            }
+        }
+        break;
+    case SwitchModel:begin({{"op","switchModel"},{"owner",owner},{"chat",chat},{"model",value(ActiveModel)}});break;
+    case Favorite:begin({{"op","favorite"},{"owner",owner},{"chat",chat},{"model",value(ActiveModel)},
+                         {"enabled",!starred(value(ActiveModel))}});break;
+    case CopyTurn:case EditTurn:case Regenerate:{
+        auto index=msg(TurnList,CB_GETCURSEL);
+        if(index<0 || size_t(index)>=state["turns"].size()) break;
+        auto& turn=state["turns"][size_t(index)];
+        if(id==CopyTurn){
+            set(Status,conversation::copy(win,wide(from(turn,"a")))?"已复制原始回复":"无法访问剪贴板");
+            break;
+        }
+        if(!current().value("ready",false)){set(Status,"请先为当前账号填写密钥");break;}
+        if(anchor.empty()) beforeEdit=value(Draft);
+        anchor=from(turn,"id");
+        set(Draft,from(turn,"q"));set(Send,"发分支");layout();SetFocus(controls[Draft]);
+        set(Status,"发送将创建新分支，原对话保留。点击「取消」可恢复草稿");
+        if(id==Regenerate) action(Send,BN_CLICKED);
+        break;
+    }
+    case CancelFork:
+        anchor.clear();set(Draft,beforeEdit);beforeEdit.clear();set(Send,"发送");layout();set(Status,"已恢复原草稿");break;
     case Add:editor(false);break;
     case Edit:editor(true);break;
     case Back:settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();set(Status,"");break;
@@ -266,9 +406,23 @@ void action(int id,int code){
         break;
     case Import:case Export:{
         bool save=id==Export;
-        if(!confirm(save?L"备份含明文对话及代理地址，不含密钥。继续保存？":L"导入会追加新账号，重名自动编号。请在补填密钥前核对代理。继续？")) break;
+        if(!confirm(save?L"备份含对话及代理地址，不含 API Key 和代理密码。可选密码加密，继续保存？":L"导入会追加账号。旧版 ZIP 仅迁移当前分支的文本问答。补填密钥前请核对代理。继续？")) break;
+        int scope=1;
+        if(save){
+            HMENU choices=CreatePopupMenu();
+            AppendMenuW(choices,MF_STRING,1,L"全部账号");
+            AppendMenuW(choices,MF_STRING,2,L"当前账号");
+            if(!chat.empty()) AppendMenuW(choices,MF_STRING,3,L"当前对话");
+            RECT r{};GetWindowRect(controls[Export],&r);
+            scope=TrackPopupMenu(choices,TPM_RETURNCMD|TPM_NONOTIFY,r.left,r.bottom,0,win,nullptr);
+            DestroyMenu(choices);
+            if(!scope) break;
+        }
+        BackupPrompt prompt{save,{}};
+        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(500),win,passwordDialog,(LPARAM)&prompt)!=IDOK) break;
         auto file=choose(save);
-        if(!file.empty()) begin({{"op",save?"export":"import"}},file);
+        if(!file.empty()) begin({{"op",save?"export":"import"},{"owner",scope>=2?owner:""},{"chat",scope==3?chat:""},
+                                 {"password",prompt.password}},file);
         break;
     }
     case Accounts:
@@ -279,9 +433,9 @@ void action(int id,int code){
     case History:
         if(code==LBN_SELCHANGE){
             int index=int(msg(History,LB_GETCURSEL));
-            if(index>=0) begin({{"op","view"},{"owner",owner},{"chat",state.at("chats").at(index).at("id")},{"page",page}});
+            if(index>=0) begin({{"op","view"},{"owner",owner},{"chat",state.at("chats").at(index).at("id")},{"page",page},{"search",from(state,"search")}});
         } break;
-    case Prev:case Next:begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page+(id==Prev?-1:1)}});break;
+    case Prev:case Next:begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page+(id==Prev?-1:1)},{"search",from(state,"search")}});break;
     case NewChat:begin({{"op","view"},{"owner",owner}});break;
     case DeleteChat:
         if(confirm(L"永久删除当前对话？")) begin({{"op","deleteChat"},{"owner",owner},{"chat",chat}});
@@ -289,7 +443,7 @@ void action(int id,int code){
     case Send:
         if(!current().value("ready",false)){editor(!owner.empty());break;}
         if(value(Draft).find_first_not_of(" \r\n\t")==Text::npos){SetFocus(controls[Draft]);break;}
-        begin({{"op","send"},{"owner",owner},{"chat",chat},{"text",value(Draft)}});break;
+        begin({{"op","send"},{"owner",owner},{"chat",chat},{"text",value(Draft)},{"fork",anchor}});break;
     }
 }
 void initialize(){
@@ -298,9 +452,18 @@ void initialize(){
     button(Add,L"添加账号");button(Edit,L"编辑账号");
     create(History,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,true);
     button(Prev,L"上一页");button(Next,L"下一页");button(NewChat,L"新对话");
-    button(DeleteChat,L"删除当前对话");button(Import,L"导入备份");button(Export,L"导出全部");
+    button(DeleteChat,L"删除当前对话");button(Import,L"导入备份");button(Export,L"导出…");
     create(Header,L"STATIC",L"",SS_NOPREFIX);
-    create(Log,L"EDIT",L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,true);
+    if(!LoadLibraryExW(L"Msftedit.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)) throw Error{"无法加载系统文本控件"};
+    create(SearchText,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,true);
+    msg(SearchText,EM_SETCUEBANNER,FALSE,(LPARAM)L"搜索标题或正文");
+    button(SearchButton,L"搜索");
+    create(ChatTitle,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,true);button(RenameTitle,L"改标题");
+    create(ActiveModel,L"COMBOBOX",L"",CBS_DROPDOWN|CBS_AUTOHSCROLL|WS_TABSTOP|WS_VSCROLL);
+    button(ModelList,L"刷新");button(SwitchModel,L"切换");button(Favorite,L"收藏");
+    create(TurnList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP|WS_VSCROLL);
+    button(EditTurn,L"编辑");button(Regenerate,L"重新生成");button(CopyTurn,L"复制");button(CancelFork,L"取消");
+    create(Log,MSFTEDIT_CLASS,L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,true);
     msg(Log,EM_SETLIMITTEXT,5000000);
     create(Draft,L"EDIT",L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN,true);
     msg(Draft,EM_SETLIMITTEXT,65536);
@@ -369,6 +532,14 @@ int launch(HINSTANCE instance,int show){
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         bool saved=from(current(),"name")=="中文 😃" && current().value("ready",false) &&
                    from(current(),"proxy")=="http://127.0.0.1:8888" && value(Key).empty();
+        set(ActiveModel,"another-model");
+        action(Favorite,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && starred("another-model");
+        set(ActiveModel,"another-model");
+        action(SwitchModel,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && from(current(),"model")=="another-model";
         auto data=run(path,R"({"op":"export"})",protect,{},stop);
         DeleteFileW(db);
         DestroyWindow(win);DeleteObject(font);
@@ -382,6 +553,9 @@ int launch(HINSTANCE instance,int show){
     ShowWindow(win,show);begin({{"op","view"}});
     MSG m;
     while(GetMessageW(&m,nullptr,0,0)>0){
+        if(m.message==WM_KEYDOWN && m.wParam==VK_RETURN && m.hwnd==controls[SearchText] && !busy){
+            action(SearchButton,0);continue;
+        }
         if(m.message==WM_KEYDOWN && !settings && !busy && (GetKeyState(VK_CONTROL)&0x8000)){
             if(m.wParam==VK_RETURN && m.hwnd==controls[Draft]){action(Send,0);continue;}
             if(m.wParam=='N'){action(NewChat,0);continue;}

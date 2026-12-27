@@ -3,7 +3,6 @@ import hashlib
 import io
 from pathlib import Path
 import shutil
-import sys
 import tarfile
 import time
 import urllib.request
@@ -56,8 +55,7 @@ json = 'https://raw.githubusercontent.com/nlohmann/json/v3.12.0/'
     '46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603'))
 unpack('curl', 'https://curl.se/download/curl-8.24.0.tar.xz',
        'fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174', 'COPYING')
-if '--android' in sys.argv:
-    unpack('mbedtls', 'https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2',
+unpack('mbedtls', 'https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2',
            'bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b', 'LICENSE')
 unpack('miniz', 'https://codeload.github.com/richgel999/miniz/tar.gz/refs/tags/3.1.2',
        '98468f8924934b723276680f85238b6c78bf1f8b49b4459cc9b7214a20e2e9fb', 'LICENSE')

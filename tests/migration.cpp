@@ -49,6 +49,11 @@ int main(){
     CHECK(saved.find("ignored")==Text::npos && saved.find("选中的回复")!=Text::npos);
     CHECK(db("IMPORT\nPKbroken").contains("error"));
     CHECK(db(R"({"op":"export"})").dump()==saved);
+    auto encrypted=db(R"({"op":"export","password":"temporary-test-fixture"})").at("backup");
+    CHECK(encrypted.at("format")=="my-grok-encrypted" && encrypted.dump().find("选中的回复")==Text::npos);
+    CHECK(db("LOCKED\nincorrect-password\n"+encrypted.dump()).contains("error"));
+    CHECK(db(R"({"op":"export"})").dump()==saved);
+    CHECK(db("LOCKED\ntemporary-test-fixture\n"+encrypted.dump()).at("accounts").size()==2);
     std::remove(path);
     std::cout<<"Legacy ZIP import, selected branch and rollback passed\n";
 }

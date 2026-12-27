@@ -56,7 +56,8 @@ class Client(app: Application) : AndroidViewModel(app) {
     val current get() = accounts.find { it.getString("id") == owner }
     var fork by mutableStateOf("")
     private var previousDraft = ""
-    var exportScope = "all"
+    var exportScope by mutableStateOf("")
+    var pendingFile: JSONObject? = null
     fun branch(turn: JSONObject, regenerate: Boolean) {
         if (fork.isEmpty()) previousDraft = draft
         fork = turn.getString("id")
@@ -113,7 +114,9 @@ class Client(app: Application) : AndroidViewModel(app) {
                 val result = withContext(Dispatchers.IO) {
                     val bytes = if (op == "import") {
                         val buffer = ByteArrayOutputStream()
-                        buffer.write("IMPORT\n".encodeToByteArray())
+                        val password = cmd.optString("password")
+                        val header = if (password.isEmpty()) "IMPORT\n" else "LOCKED\n$password\n"
+                        buffer.write(header.encodeToByteArray())
                         checkNotNull(resolver.openInputStream(checkNotNull(uri))).use { input ->
                             val block = ByteArray(16384)
                             var total = 0
@@ -131,7 +134,9 @@ class Client(app: Application) : AndroidViewModel(app) {
                     val json = JSONObject(raw)
                     if (op == "export" && json.has("backup")) {
                         checkNotNull(resolver.openOutputStream(checkNotNull(uri), "wt")).use {
-                            it.write(json.getJSONObject("backup").toString().encodeToByteArray())
+                            val content = raw.substringAfter("{\"backup\":").dropLast(1)
+                            check(content.startsWith("{") && content.endsWith("}"))
+                            it.write(content.encodeToByteArray())
                         }
                     }
                     json
@@ -188,11 +193,23 @@ class MainActivity : ComponentActivity() {
 @Composable private fun Home(vm: Client) {
     val active = vm.current
     val idle = vm.busy.isEmpty()
-    val export = rememberLauncherForActivityResult(CreateDocument("application/json")) {
-        if (it != null) vm.execute(vm.exportCommand(), it)
+    fun handleFile(uri: Uri?) {
+        val task = vm.pendingFile
+        vm.pendingFile = null
+        if (uri != null && task != null) vm.execute(task, uri)
+        else if (uri != null) vm.error = "操作已过期，请重新选择文件"
     }
-    val restore = rememberLauncherForActivityResult(OpenDocument()) {
-        if (it != null) vm.execute(command("import"), it)
+    val export = rememberLauncherForActivityResult(CreateDocument("application/json"), ::handleFile)
+    val restore = rememberLauncherForActivityResult(OpenDocument(), ::handleFile)
+    if (vm.exportScope.isNotEmpty()) {
+        val importing = vm.exportScope == "import"
+        BackupPassword(importing, { vm.exportScope = "" }) { password ->
+            vm.pendingFile = (if (importing) command("import") else vm.exportCommand()).put("password",password)
+            val scope = vm.exportScope
+            vm.exportScope = ""
+            if (importing) restore.launch(arrayOf("application/json","application/zip","application/x-zip-compressed","application/octet-stream"))
+            else export.launch("my-grok-$scope.json")
+        }
     }
     val turns = vm.state.optJSONArray("turns")?.rows().orEmpty()
     val list = rememberLazyListState()
@@ -230,7 +247,7 @@ class MainActivity : ComponentActivity() {
                         Text("使用个人 Grok API Key，按 API 单独计费。可为每个账号设置不同代理。")
                         Spacer(Modifier.height(16.dp))
                         Button({vm.edit(active)}, enabled = idle) { Text(if (active == null) "添加账号" else "补填 API Key") }
-                        if (active == null) TextButton({restore.launch(arrayOf("application/json","application/zip","application/x-zip-compressed","application/octet-stream"))}, enabled = idle) { Text("导入备份") }
+                        if (active == null) TextButton({vm.exportScope="import"}, enabled = idle) { Text("导入备份") }
                     } else Text("对话会绑定当前账号与模型。")
                 }
             } else {
@@ -265,8 +282,8 @@ class MainActivity : ComponentActivity() {
                         OutlinedTextField(title,{title=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("对话标题")})
                         Button({vm.execute(command("rename",vm.owner,vm.chat).put("title",title))},
                             enabled=idle && title.isNotBlank()) { Text("保存标题") }
-                        Text("导出文件含明文对话与代理地址，不含密钥。",style=MaterialTheme.typography.bodySmall)
-                        TextButton({vm.exportScope="chat";export.launch("conversation.json")},enabled=idle){Text("只导出当前对话")}
+                        Text("可加密导出对话及代理地址，不含密钥。",style=MaterialTheme.typography.bodySmall)
+                        TextButton({vm.exportScope="chat"},enabled=idle){Text("只导出当前对话")}
                     }
                     "accounts" -> {
                         Text("账号与备份",style=MaterialTheme.typography.headlineSmall)
@@ -276,11 +293,11 @@ class MainActivity : ComponentActivity() {
                         }
                         Button({vm.edit(null)},enabled=idle) { Text("添加账号") }
                         Text("支持 Native JSON 和旧版 My Grok ZIP。ZIP 仅导入当前分支的文本问答。",style=MaterialTheme.typography.bodySmall)
-                        Text("备份包含明文对话及代理地址，不含密钥。导入会追加账号，重名自动编号。",style=MaterialTheme.typography.bodySmall)
+                        Text("备份可加密，含对话及代理地址，不含密钥。导入会追加账号，重名自动编号。",style=MaterialTheme.typography.bodySmall)
                         Row {
-                            TextButton({restore.launch(arrayOf("application/json","application/zip","application/x-zip-compressed","application/octet-stream"))},enabled=idle){Text("导入备份")}
-                            TextButton({vm.exportScope="account";export.launch("account.json")},enabled=idle && active!=null){Text("导出此账号")}
-                            TextButton({vm.exportScope="all";export.launch("my-grok.json")},enabled=idle && active!=null){Text("导出全部")}
+                            TextButton({vm.exportScope="import"},enabled=idle){Text("导入备份")}
+                            TextButton({vm.exportScope="account"},enabled=idle && active!=null){Text("导出此账号")}
+                            TextButton({vm.exportScope="all"},enabled=idle && active!=null){Text("导出全部")}
                         }
                     }
                     "history" -> {

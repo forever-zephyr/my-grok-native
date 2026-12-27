@@ -146,10 +146,21 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         Db d(dbPath);
         // A file is always a single JSON value. It cannot supply command fields.
         Json j;
-        if(command.rfind("IMPORT\n",0)==0) {
-            require(command.size()<=MaxFile+7);
-            const auto bytes=command.substr(7);
-            j={{"op","import"},{"backup",bytes.rfind("PK",0)==0?legacyBackup(bytes):parse(bytes)}};
+        if(command.rfind("IMPORT\n",0)==0 || command.rfind("LOCKED\n",0)==0) {
+            Text password;
+            size_t offset=7;
+            if(command[0]=='L'){
+                auto end=command.find('\n',offset);
+                require(end!=Text::npos && end-offset<=256);
+                password=command.substr(offset,end-offset);
+                offset=end+1;
+            }
+            require(command.size()-offset<=MaxFile);
+            const auto bytes=command.substr(offset);
+            auto file=bytes.rfind("PK",0)==0?legacyBackup(bytes):parse(bytes);
+            if(file.value("format","")=="my-grok-encrypted") file=decryptBackup(file,password);
+            else require(password.empty(),"普通备份无需密码，请清空密码再导入");
+            j={{"op","import"},{"backup",std::move(file)}};
         } else j=parse(command);
         Text op=field(j,"op",16), owner=j.value("owner",""), chat=j.value("chat","");
         int page=j.value("page",0);
@@ -159,6 +170,8 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             require(chat.empty() || !owner.empty());
             auto file=backup(d,owner,chat);
             d.exec("COMMIT");
+            auto password=j.value("password","");
+            if(!password.empty()) file=encryptBackup(file,password);
             return {{"backup",std::move(file)}};
         }
         if(op=="view") return snapshot(d,owner,chat,page,j.value("search",""));

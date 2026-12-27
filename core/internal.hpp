@@ -118,5 +118,7 @@ void addTurn(Db&,const Text&,const Text&,const Text&);
 Json snapshot(Db&,Text,const Text&,int,const Text& search="");
 Json favoriteModels(Db&,const Text&);
 Json legacyBackup(const Text&);
+Json encryptBackup(const Json&,const Text&);
+Json decryptBackup(const Json&,const Text&);
 }
 }

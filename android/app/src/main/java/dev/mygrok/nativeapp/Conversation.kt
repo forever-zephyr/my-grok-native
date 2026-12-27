@@ -97,3 +97,29 @@ import org.json.JSONObject
     }
     if (choices.size > 100) Text("已显示前 100 项，请输入关键词缩小范围")
 }
+
+@Composable internal fun BackupPassword(importing: Boolean, dismiss: () -> Unit, proceed: (String) -> Unit) {
+    var password by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    val valid = password.isEmpty() || password.encodeToByteArray().size in 12..256
+    val match = importing || password.isEmpty() || password == again
+    val keyboard = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password)
+    val mask = androidx.compose.ui.text.input.PasswordVisualTransformation()
+    AlertDialog(onDismissRequest = dismiss,
+        title = { Text(if (importing) "导入备份" else "备份保护") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (importing) "加密备份请输入密码。普通 JSON 和旧版 ZIP 请留空。旧版只导入当前分支的文本问答。"
+                     else "建议设置密码。留空将导出明文对话。请妥善保管密码，遗忘后无法找回。")
+                OutlinedTextField(password,{password=it}, singleLine=true, label={Text("备份密码（可选）")},
+                    keyboardOptions=keyboard, visualTransformation=mask, isError=!valid)
+                if(!valid) Text("密码长度须为 12 至 256 个 UTF-8 字节")
+                if(!importing && password.isNotEmpty()) OutlinedTextField(again,{again=it}, singleLine=true,
+                    label={Text("确认密码")},keyboardOptions=keyboard,visualTransformation=mask,isError=again.isNotEmpty() && !match)
+            }
+        },
+        confirmButton = { TextButton({proceed(password)}, enabled=valid && match){
+            Text(if(importing) "选择文件" else if(password.isEmpty()) "明文导出" else "加密导出")
+        }},
+        dismissButton = { TextButton(dismiss){Text("取消")} })
+}
