@@ -38,6 +38,10 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
                       "(SELECT name FROM folders JOIN filed_chats ON folder=folders.id WHERE chat=chats.id) FROM chats WHERE owner=? AND (?='' OR id=?) ORDER BY rowid",{profiles.get(0),chat,chat});
         while(chats.next()){
             Json chat={{"title",chats.get(1)},{"model",chats.get(2)},{"turns",Json::array()}};
+            if(p.contains("chatgpt")){
+                Query sync(d,"SELECT source,revision FROM chatgpt_history WHERE chat=?",{chats.get(0)});
+                if(sync.next()) chat["historySync"]={{"source",sync.get(0)},{"revision",sync.get(1)}};
+            }
             if(!chats.get(4).empty()) chat["folder"]=chats.get(4);
             if(chats.get(3)=="1") chat["pinned"]=true;
             ChatContext::read(d,profiles.get(0),chats.get(0)).exportTo(chat);
@@ -112,11 +116,19 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
         }
         auto folders=importFolders(d,id,p);
         for(auto& c:array(p,"chats")){
-            require(c.size()==3+size_t(c.contains("pinned"))+size_t(c.contains("context"))+size_t(c.contains("folder")));
+            require(c.size()==3+size_t(c.contains("historySync"))+size_t(c.contains("pinned"))+size_t(c.contains("context"))+size_t(c.contains("folder")));
             auto model=field(c,"model",128);
             require(model.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos);
             if(p.contains("web")) require(model=="grok-web","官网对话格式无效");
             auto chat=addChat(d,id,model,field(c,"title",256));
+            if(c.contains("historySync")){
+                auto& sync=c.at("historySync");
+                require(p.contains("chatgpt") && sync.size()==2);
+                auto source=field(sync,"source",64),revision=field(sync,"revision",64);
+                require(source.size()==64 && revision.size()==64 &&
+                        (source+revision).find_first_not_of("0123456789abcdef")==Text::npos);
+                Query(d,"INSERT INTO chatgpt_history VALUES(?,?,?)",{chat,source,revision}).next();
+            }
             if(c.contains("folder")){
                 auto found=folders.find(field(c,"folder",96));
                 require(found!=folders.end(),"备份中缺少关联文件夹");

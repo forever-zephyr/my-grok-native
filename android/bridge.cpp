@@ -2,6 +2,8 @@
 #include "preview.hpp"
 #include <jni.h>
 #include <mutex>
+#include <memory>
+#include <unistd.h>
 
 namespace {
 using namespace native;
@@ -95,6 +97,22 @@ Java_dev_mygrok_nativeapp_Bridge_dispatch(JNIEnv* e,jobject self,jbyteArray path
         if(exporting && result.contains("backup")) return array(e,Text(1,'\0')+result.at("backup").dump());
         return array(e,result.dump());
     } catch(...) {
+        if(e->ExceptionCheck()) e->ExceptionClear();
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_dev_mygrok_nativeapp_Bridge_syncHistory(JNIEnv* e,jobject,jbyteArray path,jbyteArray owner,jbyteArray chat,jint fd){
+    try{
+        std::lock_guard<std::mutex> lock(serial);
+        cancelled=false;
+        int copy=dup(fd);
+        std::unique_ptr<FILE,decltype(&std::fclose)> input(copy<0?nullptr:fdopen(copy,"rb"),std::fclose);
+        if(!input && copy>=0) close(copy);
+        auto result=syncChatGPT(read(e,path),read(e,owner),read(e,chat),input.get(),cancelled);
+        return array(e,result.dump());
+    }catch(...){
         if(e->ExceptionCheck()) e->ExceptionClear();
         return nullptr;
     }

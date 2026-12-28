@@ -266,7 +266,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     }
 
     init { bridge.openBrowser = ::browse; execute(command("view")) }
-    override fun onCleared() { flushDraft(); reader.stop(); if (busy in listOf("send", "models", "probe", "loginGPT")) bridge.cancel() }
+    override fun onCleared() { flushDraft(); reader.stop(); if (busy in listOf("send", "models", "probe", "loginGPT", "syncHistory")) bridge.cancel() }
     fun cancel() = bridge.cancel()
     fun edit(p: JSONObject?) {
         editing = p
@@ -293,6 +293,13 @@ class Client(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 val result = withContext(storage) {
+                    if (op == "syncHistory") {
+                        return@withContext checkNotNull(resolver.openFileDescriptor(checkNotNull(uri), "r")).use { file ->
+                            val response = bridge.syncHistory(path, cmd.getString("owner").encodeToByteArray(),
+                                cmd.getString("chat").encodeToByteArray(), file.fd)
+                            JSONObject(checkNotNull(response).decodeToString())
+                        }
+                    }
                     val bytes = if (op == "import") {
                         val buffer = ByteArrayOutputStream()
                         val password = cmd.optString("password")
@@ -385,17 +392,18 @@ class Client(app: Application) : AndroidViewModel(app) {
                         state = result
                         panel = when {
                             op == "favorite" -> "models"
-                            op == "organize" || (op == "view" && cmd.optBoolean("history")) -> "history"
+                            op == "syncHistory" || op == "organize" || (op == "view" && cmd.optBoolean("history")) -> "history"
                             else -> ""
                         }
                         if(result.has("warning")) error=result.getString("warning")
-                        if (op == "import") error = result.getString("summary")
+                        if (op == "import" || op == "syncHistory") error = result.getString("summary")
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                error = "操作失败，请检查文件权限、格式和大小（最多 16 MiB）"
+                error = if (op == "syncHistory") "无法读取历史，请先将导出文件下载到本机"
+                    else "操作失败，请检查文件权限、格式和大小（最多 16 MiB）"
             } finally {
                 partial = ""
                 busy = ""
@@ -460,14 +468,31 @@ class MainActivity : ComponentActivity() {
     fun handleFile(uri: Uri?) {
         val task = vm.pendingFile
         vm.pendingFile = null
-        if (uri != null && task != null) vm.execute(task, uri)
+        if (uri != null && task?.optString("op") == "syncHistory" &&
+            (task.optString("owner") != vm.owner || task.optString("chat") != vm.chat)) {
+            vm.error = "当前账号或对话已切换，请重新选择文件"
+        } else if (uri != null && task != null) vm.execute(task, uri)
         else if (uri != null) vm.error = "操作已过期，请重新选择文件"
     }
     val export = rememberLauncherForActivityResult(CreateDocument("application/json"), ::handleFile)
     val attachment = rememberLauncherForActivityResult(CreateDocument("application/octet-stream"), ::handleFile)
     val transcript = rememberLauncherForActivityResult(CreateDocument("text/markdown"), ::handleFile)
     val restore = rememberLauncherForActivityResult(OpenDocument(), ::handleFile)
-    if (vm.exportScope.isNotEmpty()) {
+    if (vm.busy == "syncHistory") {
+        AlertDialog(onDismissRequest = {}, title = { Text("正在同步历史") },
+            text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
+            confirmButton = { TextButton(vm::cancel) { Text("取消同步") } })
+    }
+    if (vm.exportScope == "syncHistory") {
+        AlertDialog(onDismissRequest = { vm.exportScope = "" }, title = { Text("同步到「${active?.optString("name")}」？") },
+            text = { Text("在 ChatGPT 的设置 → 数据控制中导出数据，选择下载的 ZIP 或对话 JSON。请核对来源账号。\n\n只向本机追加当前分支的文字问答，不上传文件。重复内容会跳过，冲突另存。本地历史未加密，续聊时会发送所选上下文。") },
+            confirmButton = { TextButton({
+                vm.pendingFile = command("syncHistory", vm.owner, vm.chat)
+                vm.exportScope = ""
+                restore.launch(arrayOf("application/json", "application/zip", "application/x-zip-compressed", "application/octet-stream", "text/plain"))
+            }, enabled = idle && gpt) { Text("选择导出文件") } },
+            dismissButton = { TextButton({ vm.exportScope = "" }) { Text("取消") } })
+    } else if (vm.exportScope.isNotEmpty()) {
         val importing = vm.exportScope == "import"
         BackupPassword(importing, { vm.exportScope = "" }) { password, originals ->
             vm.pendingFile = (if (importing) command("import") else vm.exportCommand()).put("password",password)
@@ -723,6 +748,9 @@ class MainActivity : ComponentActivity() {
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton({ vm.panel = "preferences" }, enabled = idle) { Text("外观与快捷开场") }
                             if (!web && !local) FilledTonalButton({ vm.loadUsage() }, enabled = idle) { Text("用量统计") }
+                        }
+                        if (gpt) FilledTonalButton({ vm.exportScope = "syncHistory" }, enabled = idle) {
+                            Text("同步 ChatGPT 历史")
                         }
                         AccountList(vm, idle)
                         Text("支持 Native JSON 和旧版 My Grok ZIP。保留问答版本，可选恢复旧附件。",style=MaterialTheme.typography.bodySmall)

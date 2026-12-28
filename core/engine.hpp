@@ -1,6 +1,7 @@
 #pragma once
 #include "json.hpp"
 #include <atomic>
+#include <cstdio>
 #include <functional>
 #include <string>
 #include <vector>
@@ -24,6 +25,9 @@ void https(const Request&, const Sink&, const std::atomic_bool&);
 constexpr size_t MaxAttachments = 8 * 1024 * 1024;
 constexpr size_t MaxFile = 16 * 1024 * 1024;
 Json richText(const Text& raw,Json* blocks=nullptr);
+
+// The caller owns the seekable export, including its lifetime.
+Json syncChatGPT(const Text& dbPath,const Text& owner,const Text& chat,FILE* file,const std::atomic_bool& cancel);
 
 // Call serially on a worker. Only the cancel flag crosses threads.
 Json run(const Text& dbPath, const Text& command, const Vault& vault,

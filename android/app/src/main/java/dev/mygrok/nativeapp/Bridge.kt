@@ -16,6 +16,7 @@ class Bridge(private val onText: (String) -> Unit) {
         dispatch(path,command,files)
     private external fun dispatch(path: ByteArray, command: ByteArray, files: Array<ByteArray>): ByteArray?
     external fun previewSample(width: Int, height: Int): Int
+    external fun syncHistory(path: ByteArray, owner: ByteArray, chat: ByteArray, fd: Int): ByteArray?
     external fun cancel()
     var openBrowser: ((String) -> Unit)? = null
     fun browser(bytes: ByteArray) { checkNotNull(openBrowser)(bytes.decodeToString()) }

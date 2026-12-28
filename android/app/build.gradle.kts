@@ -18,8 +18,8 @@ android {
         applicationId = "dev.mygrok.nativeapp"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.17.0"
+        versionCode = 18
+        versionName = "0.18.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += providers.gradleProperty("abi").orElse("arm64-v8a").get() }
         externalNativeBuild.cmake {

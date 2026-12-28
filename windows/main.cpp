@@ -14,6 +14,7 @@
 #include <future>
 #include <chrono>
 #include <mutex>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -23,7 +24,7 @@ using Wide = std::wstring;
 namespace fs = std::filesystem;
 enum Control {
     Accounts=100, FindAccount, Add, Edit, Preferences, UsageButton, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
-    Header, Log, Draft, Send, WebOpen, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
+    SyncHistory, Header, Log, Draft, Send, WebOpen, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
     SwitchModel, Favorite, Earlier, Latest, FindMessage, CloseFind, Bookmarks, Outline, Follow, MoreTurn, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, Route, End
 };
@@ -356,7 +357,12 @@ void layout(){
             place(Dictate,x,h-231,83,32);place(ReadAloud,x+89,h-231,83,32);
             place(TurnList,x,h-189,right-146,250);
         }
+        ShowWindow(controls[SyncHistory],isGPT()?SW_SHOW:SW_HIDE);
         if(isGPT()){
+            place(SyncHistory,x+284,h-231,138,32);
+            bool syncing=busy && operation=="syncHistory";
+            set(SyncHistory,syncing?"取消同步":"同步官网历史…");
+            EnableWindow(controls[SyncHistory],!busy || syncing);
             for(int id:{Attach,ToolsButton}) ShowWindow(controls[id],SW_HIDE);
             place(Dictate,x,h-231,83,32);place(ReadAloud,x+89,h-231,83,32);
             place(Versions,x+178,h-231,100,32);
@@ -565,11 +571,16 @@ void editor(bool existing){
     set(Status,"测试使用表单中的设置，仅请求模型列表，不发送消息或保存更改。");
     layout();SetFocus(controls[Name]);
 }
-fs::path choose(bool save,bool markdown=false){
+fs::path choose(bool save,bool markdown=false,bool sync=false){
     wchar_t buf[32768]=L"my-grok.json";
     if(markdown) lstrcpyW(buf,L"my-grok.md");
+    if(sync) buf[0]=0;
     OPENFILENAMEW dialog{sizeof(dialog)};
     dialog.hwndOwner=win;dialog.lpstrFilter=markdown?L"Markdown 文件\0*.md\0\0":save?L"JSON 文件\0*.json\0\0":L"备份文件\0*.json;*.zip\0\0";dialog.lpstrFile=buf;
+    if(sync){
+        dialog.lpstrFilter=L"ChatGPT 导出文件\0*.zip;*.json\0\0";
+        dialog.lpstrTitle=L"选择 ChatGPT 导出 ZIP 或 conversations JSON";
+    }
     dialog.nMaxFile=32768;dialog.lpstrDefExt=markdown?L"md":L"json";
     dialog.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
     return (save?GetSaveFileNameW(&dialog):GetOpenFileNameW(&dialog))?fs::path(buf):fs::path{};
@@ -613,7 +624,7 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
     }
     if(operation=="models") set(ModelList,"停止");
     if(operation=="probe"){clearPreviewModels();set(Fetch,"停止测试");}
-    set(Status,operation=="loginGPT"?"请在浏览器完成 ChatGPT 授权后返回，五分钟内有效":"正在处理…");layout();
+    set(Status,operation=="syncHistory"?"正在读取 ChatGPT 历史…":operation=="loginGPT"?"请在浏览器完成 ChatGPT 授权后返回，五分钟内有效":"正在处理…");layout();
     SetTimer(win,1,65,nullptr);
     worker=std::thread([cmd=std::move(cmd),file,draft=std::move(draft),prior=std::move(draftWrite),paths=std::move(paths)]() mutable {
         try{
@@ -651,6 +662,12 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
             }
             if(operation=="flush"){
                 completed=Json::object();
+                PostMessageW(win,Finished,0,0);
+                return;
+            }
+            if(operation=="syncHistory"){
+                std::unique_ptr<FILE,decltype(&std::fclose)> input(_wfopen(file.c_str(),L"rb"),std::fclose);
+                completed=syncChatGPT(path,from(cmd,"owner"),from(cmd,"chat"),input.get(),stop);
                 PostMessageW(win,Finished,0,0);
                 return;
             }
@@ -796,6 +813,8 @@ void finish(){
         if(isWeb()) set(Status,"官网模式 · Ctrl + Enter 记录回复 · Ctrl + N 新对话 · 仅本机保存");
         if(operation=="find") set(Status,"F3 查找更早结果   ·   Shift + F3 查找较新结果   ·   Ctrl + F 重新查找");
         if(operation=="deleteTurn") set(Status,"已删除本轮问答，其他轮次保留");
+        if(operation=="syncHistory" && state.contains("summary") && !smoke)
+            MessageBoxW(win,wide(from(state,"summary")).c_str(),L"历史同步完成",MB_ICONINFORMATION);
         if(operation=="import" && state.contains("summary"))
             MessageBoxW(win,wide(from(state,"summary")).c_str(),L"导入完成",MB_ICONINFORMATION);
         if(state.contains("warning")) MessageBoxW(win,wide(from(state,"warning")).c_str(),L"My Grok",MB_ICONWARNING);
@@ -1589,6 +1608,7 @@ INT_PTR CALLBACK answerDialog(HWND h,UINT m,WPARAM wp,LPARAM){
 }
 void action(int id,int code){
     if(busy){
+        if(id==SyncHistory && operation=="syncHistory"){stop=true;set(Status,"正在取消同步…");return;}
         if(id==Follow && operation=="send"){followStream(!following);return;}
         if((id==Send && (operation=="send" || operation=="loginGPT")) || (id==Fetch && operation=="probe") || (id==ModelList && operation=="models")){stop=true;set(Status,"正在停止…");}
         return;
@@ -1822,6 +1842,14 @@ void action(int id,int code){
     case Remove:
         if(confirm(L"永久删除此账号、用量统计及全部本地对话？")) begin({{"op","deleteAccount"},{"owner",editing}});
         break;
+    case SyncHistory:{
+        if(!isGPT() || smoke) break;
+        auto prompt=wide("同步到「"+from(current(),"name")+"」？请核对来源账号。\n\n在 ChatGPT 设置 → 数据控制中导出数据，选择 ZIP 或对话 JSON。仅向本机追加当前分支的文字问答，重复内容跳过，冲突另存。\n\n文件不会上传。本地历史未加密，续聊时将发送所选上下文。");
+        if(!confirm(prompt.c_str())) break;
+        auto file=choose(false,false,true);
+        if(!file.empty()) begin({{"op","syncHistory"},{"owner",owner},{"chat",chat}},file);
+        break;
+    }
     case Import:case Export:{
         bool save=id==Export;
         if(!save && !confirm(L"导入会追加账号。旧版 ZIP 会恢复可用的问答版本。补填密钥前请核对代理。继续？")) break;
@@ -1966,6 +1994,7 @@ void initialize(){
     if(!SetWindowSubclass(controls[Log],logEvents,1,0)) throw Error{"无法初始化阅读控件"};
     create(Draft,L"EDIT",L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN,true);
     msg(Draft,EM_SETLIMITTEXT,65536);
+    button(SyncHistory,L"同步官网历史…");
     button(WebOpen,L"官网模式 · 无需 API Key");
     button(Send,L"发送");create(Status,L"STATIC",L"",SS_NOPREFIX);
     create(NameLabel,L"STATIC",L"账号名称");create(KeyLabel,L"STATIC",L"API Key");

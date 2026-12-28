@@ -420,5 +420,29 @@ class ClientTest {
         ui.onNodeWithText("管理套餐用量 ↗").assertExists()
         ui.onNodeWithText("取消").performScrollTo().performClick()
         ui.runOnIdle { Assert.assertTrue(client.current!!.getBoolean("local")) }
+
+        val fixture = """IMPORT
+{"format":"my-grok-native","version":1,"accounts":[{"chatgpt":true,"name":"Sync","model":"example","proxy":"","chats":[]}]}"""
+        val importedGPT = JSONObject(b.invoke(path, fixture.encodeToByteArray())!!.decodeToString())
+        val syncOwner = importedGPT.getString("owner")
+        val historyFile = ui.activity.cacheDir.resolve("history-test.json")
+        historyFile.writeText("""[{"id":"example","title":"Imported","current_node":"a","mapping":{"q":{"parent":null,"message":{"author":{"role":"user"},"content":{"content_type":"text","parts":["question"]}}},"a":{"parent":"q","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":["reply"]}}}}}]""")
+        try {
+            repeat(2) {
+                java.io.FileInputStream(historyFile).use { input ->
+                    android.os.ParcelFileDescriptor.dup(input.fd).use { parcel ->
+                        val result = b.syncHistory(path, syncOwner.encodeToByteArray(), byteArrayOf(), parcel.fd)
+                        Assert.assertEquals(1, JSONObject(result!!.decodeToString()).getJSONArray("chats").length())
+                    }
+                }
+            }
+        } finally { historyFile.delete() }
+        ui.runOnIdle { client.view(syncOwner) }
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.owner == syncOwner }
+        ui.runOnIdle { client.panel = "history" }
+        ui.onNodeWithText("同步 ChatGPT 历史").performScrollTo().performClick()
+        ui.onNodeWithText("选择导出文件").assertIsEnabled()
+        ui.onNodeWithText("取消").performClick()
+        ui.runOnIdle { Assert.assertEquals("", client.exportScope) }
     }
 }
