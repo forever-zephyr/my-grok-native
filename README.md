@@ -8,7 +8,7 @@ My Grok 的独立轻量版，使用 C++17 共享聊天、账号、网络和存�
 
 ## 下载与第一次使用
 
-1. 打开 [Actions](https://github.com/forever-zephyr/my-grok-native/actions/workflows/build.yml)，登录 GitHub 后选择主分支最近一次全部通过的运行，在 Artifacts 中下载对应压缩包。
+1. Android 正式签名包在 [Android APK Release](https://github.com/forever-zephyr/my-grok-native/actions/workflows/android-apk-release.yml) 的 `release-apk` 制品中。Windows 和 Android 预览包请打开 [Build and test](https://github.com/forever-zephyr/my-grok-native/actions/workflows/build.yml)。登录 GitHub 后选择对应运行，在 Artifacts 中下载压缩包。
 2. Windows 10/11 x64 解压后运行 `MyGrok.exe`。Android 8.0 及以上的 ARM64 手机安装压缩包内的 APK。应用 ID 为 `dev.mygrok.nativeapp`，可与旧版共存。
 3. 无需密钥时，点「官网模式 · 无需 API Key」创建本地记录。使用 API 时，Android 点「添加账号」，Windows 点左栏「添加 → 添加 API 账号」，输入名称和个人 [Grok API Key](https://console.x.ai/team/default/api-keys)。先用默认模型 `grok-4.7`，或填写账号可用的模型 ID。可以先点「测试连接并获取模型」，选择模型后再保存。
 4. 切换账号时，列表只显示当前账号的对话。新建对话使用该账号的默认模型，旧对话保留原模型，也能单独切换。Windows 支持 `Ctrl+Enter` 发送、`Ctrl+N` 新建对话。
@@ -16,7 +16,7 @@ My Grok 的独立轻量版，使用 C++17 共享聊天、账号、网络和存�
 
 **API 独立计费**。Grok 使用[官方 API](https://docs.grok.com/developers/quickstart)，尚未接入 Grok 个人订阅 OAuth、GitHub 登录或网页会话。0.18.0 支持 ChatGPT 历史增量导入、套餐授权、连接本机 llama.cpp 服务、Android 接收文本分享、官网对话快捷入口、官网模式和离线问答记录、多账号搜索与切换、代理快选、连接测试、表格与代码块阅读、本机图片预览、用量统计、阅读主题、可编辑快捷开场、手动重试、消息收藏、对话目录、流式滚动控制、对话内查找、引用、按轮删除、代码块复制、文件夹和批量移动、本地文字草稿、按账号和对话设置上下文、旧版候选消息与附件迁移、图片、文档、指定的服务端工具和系统语音。
 
-Actions 提供测试构建。Windows 程序未做代码签名。Android 使用运行器生成的临时测试签名，不同构建可能无法直接覆盖安装，升级前请先导出备份。请勿将测试构建当作正式签名版本分发。
+**首次从预览包换到正式签名包前，请先导出备份。** Android 预览包使用临时调试证书，不能直接覆盖安装不同证书签名的包。确认备份已保存在应用之外后再卸载旧包，安装正式包并导入备份，重新登录或补填密钥。后续请使用相同签名且版本号不降低的正式包。Windows 程序未做代码签名。
 
 ## 用 ChatGPT 账号聊天
 
@@ -208,9 +208,18 @@ Android 打开顶部账号菜单，可导出全部账号或当前账号，在「
 | [windows](windows) | 原生窗口、工作线程、DPAPI、文件选择器和临时文件替换 |
 | [tests](tests) | 模拟传输、分片 UTF-8、账号隔离、代理变更、中断与导入回滚 |
 | [tools/sources.py](tools/sources.py) | 下载并校验固定版本的 C/C++ 上游源码与许可 |
+| [android-apk-release.yml](.github/workflows/android-apk-release.yml) | ARM64 正式签名、证书校验与标签发布 |
 | [build.yml](.github/workflows/build.yml) | GitHub 托管运行器上的构建、测试和制品收集 |
 
 在 GitHub 上 fork 后启用 Actions，选择 **Build and test → Run workflow**。推送到 main 或提交 PR 也会触发。无需配置真实 API Key、签名凭据或自托管运行器。只使用 GitHub Actions 进行构建和测试。
+
+### Android 正式签名
+
+在仓库 Actions Secrets 中配置 `KEY_JKS`（Base64 编码的密钥库）、`ANDROID_STORE_PASSWORD` 和 `ANDROID_KEY_PASSWORD`。用仓库变量 `ALIAS` 指定别名，也兼容同名 Secret。可设置变量 `ANDROID_CERT_SHA256` 固定签名证书指纹。请在仓库之外安全备份原密钥库和密码。
+
+在 main 上手动运行 **Android APK Release** 生成 `release-apk`，勾选 `check_only` 只核对未签名包。构建和签名使用独立运行器，签名步骤通过 Android SDK 的 apksigner 读取临时密钥库，验证 v2、v3、证书指纹和 16 KiB 对齐。下载包内的 `certificate-sha256.txt` 标识签名身份，`my-grok-native.apk.sha256` 用于核对该次 APK。不要安装中间制品 `unsigned-input`。只有推送与应用版本匹配的 `v*.*.*` 标签才会创建 GitHub Release。
+
+### 持续集成测试
 
 Linux 使用 AddressSanitizer 与 UndefinedBehaviorSanitizer 检查共享代码。测试覆盖本机模型回环 HTTP、流式分片与取消、官网快捷入口、官网模式离线保存、导入导出和禁止网络请求、账号切换与恢复、连接测试不写入配置、代理认证隔离、用量分组与日期边界、分支和导入去重、基于旧版表结构生成的 SQLite ZIP 样本、候选版本切换、附件原件恢复、加密往返、错误密码回滚、会话隔离、Markdown 渲染和模拟的附件提交、删除、工具与引用。Windows 运行同一套核心用例，并验证选取后原文件删除时的图片预览、Win32 窗口、Unicode、代理认证的保存与清除和 DPAPI。Android 分别构建 ARM64 与 x86_64，使用托管模拟器验证 Compose 录入、JNI、Keystore、模型切换、收藏、工具开关、图片预览与移除、无效附件拒绝、版本切换与导入导出。测试不会登录真实账号或产生推理费用，无法替代真实 API、代理和物理设备验收。
 
