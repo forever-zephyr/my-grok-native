@@ -33,6 +33,8 @@ jobs:
         run: ./tools/windows.ps1
       - run: cmake --build build --config Release --parallel 3
       - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Exercise UPX threshold on a separate 21 MiB fixture
+        run: python tests/pack.py
       - if: runner.os == 'Windows'
         name: Package standalone executable
         shell: pwsh
@@ -44,6 +46,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
           $probe = Start-Process -FilePath package/MyGrok.exe -ArgumentList '--self-test' -PassThru -Wait
           if ($probe.ExitCode -ne 0) { throw 'Packaged executable failed self-test' }
+          ./tests/windows-metrics.ps1
           Copy-Item -Recurse deps/notices package
           Get-ChildItem $env:LLVM_MINGW_ROOT -File -Filter 'LICENSE*' | Copy-Item -Destination package/notices
           python tools/sbom.py package/MyGrok.exe
@@ -77,6 +80,11 @@ jobs:
           if grep -E 'INTERP|NEEDED' package/elf.txt; then exit 1; fi
           python3 tests/cli.py package/mygrok
           python3 tests/webdav.py package/mygrok
+          if ! command -v apache2 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends apache2-bin
+          fi
+          python3 tests/apache.py package/mygrok
           /usr/bin/time -f 'CLI startup %e s, peak %M KiB, CPU %P' package/mygrok --db "$RUNNER_TEMP/startup.db" accounts
           python3 tools/sbom.py package/mygrok
           (cd package && sha256sum mygrok > mygrok.sha256)
@@ -142,7 +150,10 @@ jobs:
           api-level: 34
           arch: x86_64
           disable-animations: true
-          script: gradle -p android -Pabi=x86_64 connectedDebugAndroidTest
+          script: |
+            gradle -p android -Pabi=x86_64 connectedDebugAndroidTest
+            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+            bash tests/android-metrics.sh
       - if: always() && matrix.abi == 'x86_64'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -1,6 +1,7 @@
 """Run the packaged Linux client against isolated files and a real HTTP socket."""
 import json
 import os
+import pty
 from pathlib import Path
 import re
 import subprocess
@@ -43,6 +44,15 @@ with tempfile.TemporaryDirectory() as work:
     for flag in ('-d', '-debug', '--debug'):
         assert '[DEBUG]' in run(flag, '-color', 'accounts').stderr
     assert '[DEBUG]' not in run().stderr
+    master, slave = pty.openpty()
+    try:
+        terminal = dict(env, TERM='xterm')
+        terminal.pop('NO_COLOR', None)
+        subprocess.run([binary, '-color', '-d', 'accounts'], env=terminal, stderr=slave, check=True, timeout=15)
+        assert b'\033[36m' in os.read(master, 8192)
+    finally:
+        os.close(master)
+        os.close(slave)
     run('--bad', fail=True)
     run('api', 'cloud', 'grok-4.7')
     db = Path(work, 'mygrok/chat.db')

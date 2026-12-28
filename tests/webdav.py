@@ -72,9 +72,9 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(('127.0.0.1', 0), Server) 
     env = dict(os.environ, MYGROK_DAV_URL=f'https://127.0.0.1:{server.server_port}/config.json',
                MYGROK_DAV_USER='demo', MYGROK_DAV_PASSWORD='fixture', MYGROK_SYNC_PASSWORD='sync-passphrase')
 
-    def call(device, *args, fail=False, **options):
+    def call(device, *args, fail=False, stdin=None, **options):
         result = subprocess.run([binary, '--db', root / device, *args], text=True, capture_output=True,
-                                env=dict(env, **options), timeout=30)
+                                env=dict(env, **options), input=stdin, timeout=30)
         assert (result.returncode != 0) == fail, (device, args, result.stderr)
         assert 'fixture' not in result.stderr and 'sync-passphrase' not in result.stderr
         return result.stderr if fail else result.stdout
@@ -130,5 +130,17 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(('127.0.0.1', 0), Server) 
     call('b', 'import', config)
     call('b', 'import', config)
     assert names('a') == names('b')
+    env['MYGROK_VAULT_PASSWORD'] = 'temporary-local-master'
+    settings = dict(op='dav', action='check', url=env['MYGROK_DAV_URL'], user='demo',
+                    auth='fixture', password=env['MYGROK_SYNC_PASSWORD'], remember=True)
+    saved = json.loads(call('b', 'exec', stdin=json.dumps(settings)))
+    assert saved['dav'] == {'url': settings['url'], 'user': 'demo'}
+    assert 'fixture' not in json.dumps(saved) and 'sync-passphrase' not in json.dumps(saved)
+    assert b'sync-passphrase' not in (root / 'b').read_bytes()
+    settings.update(auth='', password='', reuse=True)
+    call('b', 'exec', stdin=json.dumps(settings))
+    call('b', 'exec', stdin=json.dumps(dict(settings, user='other')), fail=True)
+    call('b', 'exec', stdin=json.dumps(dict(settings, action='forget')))
+    call('b', 'exec', stdin=json.dumps(settings), fail=True)
     server.shutdown()
     print('WebDAV HTTPS: trust, auth, encrypted merge, conflicts, CAS rollback and idempotent import passed')
