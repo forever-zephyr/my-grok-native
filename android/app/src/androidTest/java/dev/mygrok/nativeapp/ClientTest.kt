@@ -17,11 +17,38 @@ class ClientTest {
         ui.onNodeWithText("API Key").performTextInput("test-fixture")
         ui.onNodeWithText("保存账号").performScrollTo().performClick()
         ui.waitUntil(15000) {ui.onAllNodesWithText("Testing").fetchSemanticsNodes().isNotEmpty()}
+        val client = ui.runOnIdle { androidx.lifecycle.ViewModelProvider(ui.activity)[Client::class.java] }
+        ui.onNodeWithText("Testing").performClick()
+        ui.onNodeWithText("外观与快捷开场").performClick()
+        ui.onNodeWithText("深色").performClick()
+        ui.onNodeWithText("115%").performClick()
+        ui.onNodeWithText("宽松行距").performScrollTo().performClick()
+        ui.onNodeWithText("开场名称").performScrollTo().performTextReplacement("Translate")
+        ui.onNodeWithText("开场内容").performScrollTo().performTextReplacement("Translate this")
+        ui.onNodeWithText("保存偏好").performScrollTo().assertIsEnabled().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.panel.isEmpty() }
+        ui.runOnIdle {
+            val prefs = client.state.getJSONObject("preferences")
+            Assert.assertEquals("dark", prefs.getString("theme"))
+            Assert.assertEquals(115, prefs.getInt("size"))
+            Assert.assertTrue(prefs.getBoolean("loose"))
+        }
+        ui.onNodeWithText("Translate").performScrollTo().performClick()
+        ui.runOnIdle { Assert.assertEquals("Translate this", client.draft) }
+        ui.onNodeWithText("Testing").performClick()
+        ui.onNodeWithText("外观与快捷开场").performClick()
+        ui.onNodeWithText("还原外观与开场").performScrollTo().performClick()
+        ui.onNodeWithText("确认还原").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.panel.isEmpty() }
+        ui.runOnIdle {
+            Assert.assertEquals("system", client.state.getJSONObject("preferences").getString("theme"))
+            Assert.assertEquals("Translate this", client.draft)
+            client.draft = ""
+        }
         ui.onNodeWithText("默认设置").performClick()
         ui.onNodeWithText("系统提示词").performTextInput("Use plain language")
         ui.onNodeWithText("自动跟随新回复").performScrollTo().performClick()
         ui.onNodeWithText("保存设置").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
-        val client = ui.runOnIdle { androidx.lifecycle.ViewModelProvider(ui.activity)[Client::class.java] }
         ui.waitUntil(15000) { client.busy.isEmpty() }
         ui.runOnIdle {
             Assert.assertEquals("", client.error)

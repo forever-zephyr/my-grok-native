@@ -19,19 +19,19 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 
-@Composable private fun Response(turn: JSONObject) {
+@Composable private fun Response(vm: Client, turn: JSONObject) {
     val colors = MaterialTheme.colorScheme
-    val text = remember(turn, colors) {
+    val body = vm.readingStyle()
+    val text = remember(turn, colors, body) {
         buildAnnotatedString {
             val parts = turn.optJSONArray("spans")
             if (parts == null) append(turn.getString("a"))
             else for (i in 0 until parts.length()) {
                 val part = parts.getJSONArray(i)
                 val style = when (part.getString(0)) {
-                    "heading" -> SpanStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    "heading" -> SpanStyle(fontSize = body.fontSize * 1.25f, fontWeight = FontWeight.Bold)
                     "link" -> SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline)
                     "strike" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
                     "italic" -> SpanStyle(fontStyle = FontStyle.Italic)
@@ -47,7 +47,7 @@ import org.json.JSONObject
             }
         }
     }
-    SelectionContainer { Text(text) }
+    SelectionContainer { Text(text, style = body) }
 }
 
 @Composable private fun Versions(vm: Client, turn: JSONObject, side: String, save: (JSONObject,String) -> Unit) {
@@ -101,7 +101,7 @@ import org.json.JSONObject
         if (side == "q") {
             Surface(Modifier.align(Alignment.End).fillMaxWidth(.88f), shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.primaryContainer) {
-                SelectionContainer { Text(turn.getString("q"), Modifier.padding(16.dp)) }
+                SelectionContainer { Text(turn.getString("q"), Modifier.padding(16.dp), style = vm.readingStyle()) }
             }
             Versions(vm,turn,"q",save)
             info?.optJSONArray("files")?.let { names ->
@@ -110,7 +110,7 @@ import org.json.JSONObject
             }
             return@Column
         }
-        Response(turn)
+        Response(vm, turn)
         Versions(vm,turn,"a",save)
         if (info != null) ResponseDetails(info)
         val available = vm.busy.isEmpty() && vm.current?.optBoolean("ready") == true

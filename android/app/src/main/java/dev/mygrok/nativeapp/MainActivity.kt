@@ -54,6 +54,22 @@ class Client(app: Application) : AndroidViewModel(app) {
         private set
     var busy by mutableStateOf("")
     var error by mutableStateOf("")
+    var retry by mutableStateOf<JSONObject?>(null)
+        private set
+
+    fun dismissFailure() {
+        retry = null
+        error = ""
+    }
+
+    fun retryRequest() {
+        val task = retry ?: return
+        dismissFailure()
+        if (task.getString("op") == "models") execute(task)
+        else if (task.optString("owner") == owner && task.optString("chat") == chat &&
+            task.optString("fork") == fork && task.getString("text") == draft) send()
+        else error = "草稿或对话已经变化，请核对后手动发送。"
+    }
     var input by mutableStateOf(TextFieldValue())
         private set
     var draft: String
@@ -218,7 +234,7 @@ class Client(app: Application) : AndroidViewModel(app) {
         val payload = if(op=="send") files.map { it.data }.toTypedArray() else emptyArray()
         val saved = flushDraft()
         busy = op
-        error = ""
+        dismissFailure()
         stream.setLength(0)
         generation++
         viewModelScope.launch {
@@ -257,7 +273,18 @@ class Client(app: Application) : AndroidViewModel(app) {
                     } else JSONObject(response.decodeToString())
                 }
                 when {
-                    result.has("error") -> error = result.getString("error")
+                    result.has("error") -> {
+                        error = result.getString("error")
+                        if (result.optBoolean("retryable") && (op == "send" || op == "models")) retry = cmd
+                    }
+                    op == "preferences" -> {
+                        val prefs = result.getJSONObject("preferences")
+                        val updated = JSONObject(state, state.keys().asSequence().toList().toTypedArray())
+                            .put("preferences", prefs)
+                        if (chat.isEmpty()) updated.put("starters", prefs.getJSONArray("starters"))
+                        state = updated
+                        panel = ""
+                    }
                     op == "models" -> {
                         val ids = result.getJSONArray("models")
                         models = List(ids.length()) { ids.getString(it) }
@@ -331,7 +358,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
-            val dark = isSystemInDarkTheme()
+            val dark = darkReading(client.state.optJSONObject("preferences")?.optString("theme"))
+            LaunchedEffect(dark) {
+                val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                bars.isAppearanceLightStatusBars = !dark
+                bars.isAppearanceLightNavigationBars = !dark
+            }
             MaterialExpressiveTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
                 Home(client)
             }
@@ -499,7 +531,7 @@ class MainActivity : ComponentActivity() {
                                 catch (_: Exception) { vm.pendingFile=null; vm.error="无法打开保存位置选择器" }
                             }
                         }
-                        if (sending) item(key = "stream") { Turn(vm.draft, vm.partial.ifEmpty { "正在连接…" }) }
+                        if (sending) item(key = "stream") { Turn(vm, vm.draft, vm.partial.ifEmpty { "正在连接…" }) }
                         item(key = "end") { Spacer(Modifier.height(1.dp)) }
                     }
                     if (!sending && awayFromEnd) {
@@ -566,8 +598,12 @@ class MainActivity : ComponentActivity() {
                             transcript.launch("my-grok.md")
                         },enabled=idle){Text("导出 Markdown 明文")}
                     }
+                    "preferences" -> PreferencesPanel(vm)
                     "accounts" -> {
                         Text("账号与备份",style=MaterialTheme.typography.headlineSmall)
+                        if (active != null) FilledTonalButton({ vm.panel = "preferences" }, enabled = idle) {
+                            Text("外观与快捷开场")
+                        }
                         vm.accounts.forEach { p ->
                             val marked = if (p.getString("id") == vm.owner && vm.chat.isEmpty())
                                 vm.draft.isNotEmpty() else p.optBoolean("hasDraft")
@@ -605,17 +641,27 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    if(vm.error.isNotEmpty()) AlertDialog(onDismissRequest={vm.error=""},text={Text(vm.error)},
-        confirmButton={TextButton({vm.error=""}){Text("知道了")}})
+    if (vm.error.isNotEmpty()) {
+        val retry = vm.retry
+        val sendingAgain = retry?.optString("op") == "send"
+        AlertDialog(onDismissRequest = vm::dismissFailure, text = {
+            Text(vm.error + if (sendingAgain) "\n\n上次请求可能已计费。重新发送会发起新请求，可能再次计费。" else "")
+        }, confirmButton = {
+            if (retry == null) TextButton(vm::dismissFailure) { Text("知道了") }
+            else TextButton(vm::retryRequest, enabled = idle) { Text(if (sendingAgain) "重新发送" else "重试获取模型") }
+        }, dismissButton = {
+            if (retry != null) TextButton(vm::dismissFailure) { Text(if (sendingAgain) "保留草稿" else "取消") }
+        })
+    }
 }
 
-@Composable private fun Turn(q:String,a:String) {
+@Composable private fun Turn(vm: Client,q:String,a:String) {
     Column(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
         Surface(Modifier.align(Alignment.End).fillMaxWidth(.88f),shape=RoundedCornerShape(24.dp),
             color=MaterialTheme.colorScheme.primaryContainer) {
-            SelectionContainer { Text(q,Modifier.padding(16.dp)) }
+            SelectionContainer { Text(q,Modifier.padding(16.dp), style = vm.readingStyle()) }
         }
-        SelectionContainer { Text(a) }
+        SelectionContainer { Text(a, style = vm.readingStyle()) }
     }
 }
 @Composable private fun Entry(title:String,subtitle:String,open:()->Unit,label:String,action:()->Unit,idle:Boolean) {
