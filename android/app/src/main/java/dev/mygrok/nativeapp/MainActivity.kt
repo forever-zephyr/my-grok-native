@@ -384,7 +384,10 @@ class MainActivity : ComponentActivity() {
     private fun receiveShare(source: Intent) {
         if (source.action != Intent.ACTION_SEND || source.type != "text/plain") return
         val text = runCatching { source.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() }.getOrNull()
-        setIntent(Intent(this, MainActivity::class.java))
+        // A warm share arrives via onNewIntent. Keep the original launch intent intact
+        // so the activity retains its identity across pause, resume and recreation.
+        source.replaceExtras(null as Bundle?)
+        source.clipData = null
         if (text.isNullOrBlank() || text.length > 1048576 || text.encodeToByteArray().size > 1048576 || '\u0000' in text) {
             client.error = "请选择有效的纯文本，最多 1 MiB。"
         } else if (client.incoming.isNotEmpty()) {
