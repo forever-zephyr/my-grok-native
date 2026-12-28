@@ -156,22 +156,36 @@ def android():
 
 
 def check_apk_native(binary):
-    # The release ABI is intentionally a single JNI library. The NDK runtime
-    # and every non-platform dependency must be statically included in it.
-    expected = 'lib/arm64-v8a/libclient.so'
+    # Compose loads AndroidX PathIterator by its own library name. Require
+    # byte-for-byte provenance from the approved AAR, not just a familiar name.
+    abi = 'arm64-v8a'
+    path_library = 'libandroidx.graphics.path.so'
+    approved = {f'lib/{abi}/libclient.so', f'lib/{abi}/{path_library}'}
+    entry = next(line for line in Path('tools/android-runtime.lock').read_text().splitlines()
+                 if line.startswith('androidx.graphics\tgraphics-path\t1.0.1\t'))
+    digest = entry.split('\t')[-1]
+    archive = Path('android/app/build/reports/runtime', digest).read_bytes()
+    if sha256(archive) != digest:
+        raise ValueError('AndroidX graphics-path AAR checksum mismatch')
+    with zipfile.ZipFile(io.BytesIO(archive)) as aar:
+        upstream = aar.read(f'jni/{abi}/{path_library}')
     with zipfile.ZipFile(binary) as apk, tempfile.TemporaryDirectory() as temp:
         native = [f.filename for f in apk.infolist() if not f.is_dir() and
                   (f.filename.startswith('lib/') or f.filename.endswith('.so'))]
-        if native != [expected]:
+        if set(native) != approved or len(native) != len(approved):
             raise ValueError(f'Unexpected APK native libraries: {native}')
-        library = Path(temp) / 'libclient.so'
-        library.write_bytes(apk.read(expected))
-        report = subprocess.check_output(['readelf', '-W', '-d', library], text=True)
-        needed = set(re.findall(r'\(NEEDED\).*?\[([^]]+)\]', report))
-        allowed = {'libc.so', 'libm.so', 'libdl.so', 'liblog.so', 'libandroid.so'}
-        if 'libc.so' not in needed or not needed <= allowed:
-            raise ValueError(f'Unexpected native runtime dependencies: {needed}')
-        print('APK native imports:', ', '.join(sorted(needed)), flush=True)
+        for name in native:
+            library = Path(temp) / Path(name).name
+            data = apk.read(name)
+            if library.name == path_library and data != upstream:
+                raise ValueError('Packaged PathIterator differs from the reviewed AndroidX archive')
+            library.write_bytes(data)
+            report = subprocess.check_output(['readelf', '-W', '-d', library], text=True)
+            needed = set(re.findall(r'\(NEEDED\).*?\[([^]]+)\]', report))
+            allowed = {'libc.so', 'libm.so', 'libdl.so', 'liblog.so', 'libandroid.so'}
+            if 'libc.so' not in needed or not needed <= allowed:
+                raise ValueError(f'Unexpected native dependencies for {name}: {needed}')
+            print('APK native imports:', library.name, sha256(data), ', '.join(sorted(needed)), flush=True)
 
 
 def main():

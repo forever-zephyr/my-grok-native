@@ -251,7 +251,7 @@ Linux 使用 AddressSanitizer 与 UndefinedBehaviorSanitizer 检查共享代码�
 
 三端下载包都附带 `sbom.cdx.json`，记录应用和依赖版本、哈希、许可与源码地址。Windows 包另附 `windows-imports.txt`，列出可执行文件静态导入的系统 DLL。构建使用固定版本的 [LLVM-MinGW](tools/windows.ps1)，C/C++ 第三方库均从校验过的上游源码编译。
 
-Android 发布包只允许一个 ARM64 JNI 库，CI 用 readelf 检查其系统依赖。Android 界面使用上游发布的 AAR 和 JAR。[运行依赖清单](tools/android-runtime.lock) 锁定直接和传递依赖的版本及 SHA-256。[打包检查](tools/sbom.py) 读取 Maven 许可与对应源码包，并核对 [源码包 SHA-256](tools/android-sources.lock)。Maven Central 限流时尝试 Google 托管的镜像，仍校验同一组哈希。对于已经并入主库的 AndroidX 兼容包，还会检查无实现代码并关联同版本主库。检查不等同于从源码复现所有 Maven 二进制，也不涵盖操作系统、系统语音服务或远端模型。
+Android 业务核心及第三方 C/C++ 依赖静态合入 libclient.so。Compose 另按库名加载 [AndroidX Graphics Path 的开源 JNI 组件](https://github.com/androidx/androidx/tree/androidx-main/graphics/graphics-path/src/main/cpp)。CI 核对它与锁定的 graphics-path 1.0.1 AAR 是否逐字节一致，并用 readelf 检查两个 ARM64 库的系统依赖，拒绝额外的原生库。Android 界面使用上游发布的 AAR 和 JAR。[运行依赖清单](tools/android-runtime.lock) 锁定直接和传递依赖的版本及 SHA-256。[打包检查](tools/sbom.py) 读取 Maven 许可与对应源码包，并核对 [源码包 SHA-256](tools/android-sources.lock)。Maven Central 限流时尝试 Google 托管的镜像，仍校验同一组哈希。对于已经并入主库的 AndroidX 兼容包，还会检查无实现代码并关联同版本主库。检查不等同于从源码复现所有 Maven 二进制，也不涵盖操作系统、系统语音服务或远端模型。
 
 ### 依赖来源
 

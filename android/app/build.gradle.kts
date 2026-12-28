@@ -30,6 +30,8 @@ android {
             targets += "client"
         }
     }
+    // Preserve the upstream bytes so CI can verify the packaged UI helper against its AAR.
+    packaging { jniLibs.keepDebugSymbols += "**/libandroidx.graphics.path.so" }
     buildFeatures { compose = true; buildConfig = true }
     externalNativeBuild {
         cmake {
