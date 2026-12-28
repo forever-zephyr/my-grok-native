@@ -21,7 +21,7 @@ using namespace native;
 using Wide = std::wstring;
 namespace fs = std::filesystem;
 enum Control {
-    Accounts=100, Add, Edit, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
+    Accounts=100, Add, Edit, Preferences, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
     SwitchModel, Favorite, Earlier, Latest, FindMessage, CloseFind, Bookmarks, Outline, Follow, MoreTurn, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
@@ -79,6 +79,7 @@ Text value(int id){
 void set(int id,const Text& s){SetWindowTextW(controls[id],wide(s).c_str());}
 LRESULT msg(int id,UINT m,WPARAM a=0,LPARAM b=0){return SendMessageW(controls[id],m,a,b);}
 constexpr int MaxLogChars=5000000;
+conversation::Appearance appearance;
 bool following=true;
 void followStream(bool enabled){
     following=enabled;
@@ -111,7 +112,7 @@ void append(const Text& s,const Text& style="plain"){
         msg(Log,WM_SETREDRAW,FALSE);
     }
     msg(Log,EM_SETSEL,MaxLogChars,MaxLogChars);
-    conversation::format(controls[Log],style);
+    conversation::format(controls[Log],style,appearance);
     msg(Log,EM_REPLACESEL,FALSE,reinterpret_cast<LPARAM>(text.c_str()));
     if(paused){
         msg(Log,EM_EXSETSEL,0,(LPARAM)&selection);
@@ -244,7 +245,8 @@ void layout(){
     } else {
         int side=248,x=side+26;
         place(Accounts,14,16,side,320);
-        place(Add,14,55,120,34);place(Edit,142,55,120,34);
+        place(Add,14,55,83,34);place(Edit,103,55,83,34);place(Preferences,192,55,70,34);
+        EnableWindow(controls[Preferences],!busy && state.contains("preferences") && !from(state,"owner").empty());
         place(NewChat,14,101,120,36);place(ChatSettings,142,101,120,36);
         place(SearchText,14,147,182,30);place(SearchButton,202,146,60,32);
         place(FolderList,14,185,164,310);place(Organize,184,184,78,32);
@@ -297,7 +299,10 @@ void layout(){
         for(int id:{Explain,Polish,Plan}){
             ShowWindow(controls[id],starters?SW_SHOW:SW_HIDE);
             if(starters){
-                set(id,from(state.at("starters")[id-Explain],"title"));
+                auto title=wide(from(state.at("starters")[id-Explain],"title"));
+                Wide escaped;
+                for(auto c:title){if(c==L'&') escaped+=L'&';escaped+=c;}
+                SetWindowTextW(controls[id],escaped.c_str());
                 place(id,x+(id-Explain)*(width+6),h-191,width,34);
             }
         }
@@ -371,6 +376,8 @@ void render(){
         if(c.at("id")==state.at("chat")) msg(History,LB_SETCURSEL,idx);
     }
     set(Log,"");
+    if(state.contains("preferences")) appearance=conversation::Appearance::read(state.at("preferences"));
+    appearance.prepare(controls[Log]);
     auto& p=current();
     Text model=from(state,"model");
     if(model.empty()) model=from(p,"model");
@@ -498,7 +505,7 @@ void begin(Json cmd,fs::path file={}){
     if(operation=="version") selectedVersionTurn=from(cmd,"turn");
     if(operation=="send"){
         set(Send,"停止");
-        if(state.at("turns").empty()) set(Log,"");
+        if(state.at("turns").empty()){set(Log,"");appearance.prepare(controls[Log]);}
         following=true;
         append("我\r\n"+from(cmd,"text")+"\r\n\r\nGrok\r\n");
         followStream(state.value("follow",true));
@@ -544,10 +551,11 @@ void begin(Json cmd,fs::path file={}){
     });
 }
 void showIndex(const Json& index);
+void action(int id,int code);
 void finish(){
     worker.join();busy=false;KillTimer(win,1);
     POINT scroll{};
-    const bool keepScroll=(operation=="send" && !following) || operation=="mark";
+    const bool keepScroll=(operation=="send" && !following) || operation=="mark" || operation=="preferences";
     if(keepScroll) msg(Log,EM_GETSCROLLPOS,0,(LPARAM)&scroll);
     if(completed.value("draftFailed",false)){
         draftDirty=true;
@@ -561,9 +569,17 @@ void finish(){
     if(closing){DestroyWindow(win);return;}
     set(Send,anchor.empty()?"发送":"发分支");set(Fetch,"获取模型");set(ModelList,"刷新");
     const bool quoted=operation=="quote" && !completed.contains("error");
+    const bool retry=completed.value("retryable",false) && !stop && (operation=="send" || operation=="models");
     if(completed.contains("error")){
         if(!settings) render();
         set(Status,from(completed,"error"));
+    }else if(operation=="preferences"){
+        const auto selected=msg(TurnList,CB_GETCURSEL);
+        state["preferences"]=std::move(completed.at("preferences"));
+        if(from(state,"chat").empty()) state["starters"]=state.at("preferences").at("starters");
+        render();
+        msg(TurnList,CB_SETCURSEL,selected);
+        set(Status,"已保存当前账号的外观与快捷开场");
     }else if(operation=="index"){
         auto index=std::move(completed);
         completed=Json::object();
@@ -614,6 +630,15 @@ void finish(){
         SetFocus(controls[Draft]);
         msg(Draft,EM_SETSEL,GetWindowTextLengthW(controls[Draft]),-1);
         msg(Draft,EM_SCROLLCARET);
+    }
+    if(retry){
+        const bool sending=operation=="send";
+        auto prompt=wide(value(Status))+(sending?
+            L"\n\n上次请求可能已计费。重新发送会发起新请求，可能再次计费。\n要重新发送吗？":
+            L"\n\n是否重新获取模型列表？");
+        if(MessageBoxW(win,prompt.c_str(),L"My Grok",MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)==IDYES)
+            action(sending?Send:(settings?Fetch:ModelList),BN_CLICKED);
+        return;
     }
     if(operation=="models" && !catalog.empty()) msg(settings?Model:ActiveModel,CB_SHOWDROPDOWN,TRUE);
 }
@@ -957,6 +982,125 @@ void turnMenu(){
         begin(cmd);
     }
 }
+Wide editLines(const Text& body){
+    Wide lines;
+    for(auto c:wide(body)){
+        if(c==L'\n') lines+=L'\r';
+        lines+=c;
+    }
+    return lines;
+}
+
+struct PreferenceForm {
+    Json prefs;
+    int slot=0;
+    bool reset=false;
+
+    void load(HWND dialog){
+        const auto& item=prefs.at("starters").at(slot);
+        SetDlgItemTextW(dialog,760,wide(from(item,"title")).c_str());
+        SetDlgItemTextW(dialog,762,editLines(from(item,"prompt")).c_str());
+    }
+    bool store(HWND dialog){
+        auto read=[&](int id){
+            Wide value(GetWindowTextLengthW(GetDlgItem(dialog,id))+1,0);
+            value.resize(GetDlgItemTextW(dialog,id,value.data(),int(value.size())));
+            value.erase(std::remove(value.begin(),value.end(),L'\r'),value.end());
+            return utf8(value);
+        };
+        auto title=read(760),prompt=read(762);
+        auto start=title.find_first_not_of(" \t\n");
+        if(start!=Text::npos) title=title.substr(start,title.find_last_not_of(" \t\n")-start+1);
+        if(start==Text::npos || title.size()>48 || prompt.find_first_not_of(" \t\n")==Text::npos || prompt.size()>4096){
+            MessageBoxW(dialog,L"名称和内容不能为空。请检查 UTF-8 字节长度。",L"My Grok",MB_ICONWARNING);
+            return false;
+        }
+        prefs["starters"][slot]={{"title",title},{"prompt",prompt}};
+        return true;
+    }
+    void preview(HWND dialog){
+        const char* themes[]={"system","light","dark"};
+        const int sizes[]={90,100,115,130};
+        auto theme=SendDlgItemMessageW(dialog,752,CB_GETCURSEL,0,0);
+        auto size=SendDlgItemMessageW(dialog,754,CB_GETCURSEL,0,0);
+        if(theme<0 || theme>2 || size<0 || size>3) return;
+        prefs["theme"]=themes[theme];prefs["size"]=sizes[size];
+        prefs["loose"]=IsDlgButtonChecked(dialog,755)==BST_CHECKED;
+        auto style=conversation::Appearance::read(prefs);
+        auto sample=GetDlgItem(dialog,756);
+        SetWindowTextW(sample,L"");
+        style.prepare(sample);
+        conversation::format(sample,"plain",style);
+        SendMessageW(sample,EM_REPLACESEL,FALSE,(LPARAM)L"阅读预览\r\n提问和回复将使用这个字号和行距。");
+        SendMessageW(sample,EM_SETSEL,0,0);
+        SendMessageW(sample,EM_SCROLLCARET,0,0);
+    }
+};
+INT_PTR CALLBACK preferencesDialog(HWND dialog,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_INITDIALOG){
+        SetWindowLongPtrW(dialog,DWLP_USER,lp);
+        auto& form=*reinterpret_cast<PreferenceForm*>(lp);
+        auto add=[&](int id,const wchar_t* label){SendDlgItemMessageW(dialog,id,CB_ADDSTRING,0,(LPARAM)label);};
+        for(auto text:{L"跟随系统",L"浅色",L"深色"}) add(752,text);
+        for(auto text:{L"90%",L"100%",L"115%",L"130%"}) add(754,text);
+        for(auto text:{L"开场 1",L"开场 2",L"开场 3"}) add(758,text);
+        const auto theme=from(form.prefs,"theme");
+        const auto size=form.prefs.at("size").get<int>();
+        SendDlgItemMessageW(dialog,752,CB_SETCURSEL,theme=="system"?0:theme=="light"?1:2,0);
+        SendDlgItemMessageW(dialog,754,CB_SETCURSEL,size==90?0:size==100?1:size==115?2:3,0);
+        CheckDlgButton(dialog,755,form.prefs.at("loose").get<bool>()?BST_CHECKED:BST_UNCHECKED);
+        SendDlgItemMessageW(dialog,758,CB_SETCURSEL,0,0);
+        SendDlgItemMessageW(dialog,760,EM_SETLIMITTEXT,48,0);
+        SendDlgItemMessageW(dialog,762,EM_SETLIMITTEXT,8192,0);
+        form.load(dialog);
+        form.preview(dialog);
+        if(smoke){
+            SetDlgItemTextW(dialog,760,L"翻译");
+            SetDlgItemTextW(dialog,762,L"翻译为中文：\r\n");
+            SendDlgItemMessageW(dialog,752,CB_SETCURSEL,2,0);
+            SendDlgItemMessageW(dialog,754,CB_SETCURSEL,2,0);
+            CheckDlgButton(dialog,755,BST_CHECKED);
+            PostMessageW(dialog,WM_COMMAND,IDOK,0);
+        }
+        return TRUE;
+    }
+    if(m!=WM_COMMAND) return FALSE;
+    auto* form=reinterpret_cast<PreferenceForm*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    if(!form) return FALSE;
+    int id=LOWORD(wp);
+    if(id==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
+    if(id==764){
+        if(MessageBoxW(dialog,L"立即还原此账号的外观和三个快捷开场？草稿和对话会保留。",
+                       L"My Grok",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES){
+            form->reset=true;
+            EndDialog(dialog,IDOK);
+        }
+        return TRUE;
+    }
+    if(id==758 && HIWORD(wp)==CBN_SELCHANGE){
+        auto slot=SendDlgItemMessageW(dialog,758,CB_GETCURSEL,0,0);
+        if(slot>=0 && slot<3 && form->store(dialog)){
+            form->slot=int(slot);
+            form->load(dialog);
+        }else SendDlgItemMessageW(dialog,758,CB_SETCURSEL,form->slot,0);
+        return TRUE;
+    }
+    if(((id==752 || id==754) && HIWORD(wp)==CBN_SELCHANGE) || id==755){
+        form->preview(dialog);return TRUE;
+    }
+    if(id!=IDOK) return FALSE;
+    if(!form->store(dialog)) return TRUE;
+    std::set<Text> titles;
+    for(auto& item:form->prefs.at("starters")){
+        if(!titles.insert(from(item,"title")).second){
+            MessageBoxW(dialog,L"三个开场的名称不能相同。",L"My Grok",MB_ICONWARNING);return TRUE;
+        }
+    }
+    form->preview(dialog);
+    EndDialog(dialog,IDOK);
+    return TRUE;
+}
+
 void action(int id,int code){
     if(busy){
         if(id==Follow && operation=="send"){followStream(!following);return;}
@@ -974,7 +1118,7 @@ void action(int id,int code){
            !attachments.empty() || GetWindowTextLengthW(controls[Draft]) || !state.contains("starters")) break;
         const auto& choices=state.at("starters");
         if(choices.size()!=3) break;
-        set(Draft,from(choices[id-Explain],"prompt"));
+        SetWindowTextW(controls[Draft],editLines(from(choices[id-Explain],"prompt")).c_str());
         msg(Draft,EM_SETSEL,-1,-1);
         draftChanged();
         SetFocus(controls[Draft]);
@@ -1183,6 +1327,13 @@ void action(int id,int code){
             if(index>=0) begin({{"op","view"},{"owner",owner},{"chat",state.at("chats").at(index).at("id")},{"page",page},{"search",from(state,"search")}});
         } break;
     case Prev:case Next:begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page+(id==Prev?-1:1)},{"search",from(state,"search")}});break;
+    case Preferences:{
+        if(owner.empty() || !state.contains("preferences")) break;
+        PreferenceForm form{state.at("preferences")};
+        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(750),win,preferencesDialog,(LPARAM)&form)==IDOK)
+            begin({{"op","preferences"},{"owner",owner},{"reset",form.reset},{"preferences",form.prefs}});
+        break;
+    }
     case ChatSettings:{
         if(owner.empty()) break;
         auto value=state.at("context");
@@ -1221,7 +1372,7 @@ void action(int id,int code){
 void initialize(){
     dpi=int(GetDpiForWindow(win));
     create(Accounts,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
-    button(Add,L"添加账号");button(Edit,L"编辑账号");
+    button(Add,L"添加账号");button(Edit,L"编辑账号");button(Preferences,L"偏好…");
     create(FolderList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
     button(Organize,L"整理…");
     create(History,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,true);
@@ -1355,6 +1506,16 @@ int launch(HINSTANCE instance,int show){
         action(ChatSettings,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && !state.value("follow",true) && state.at("context").at("rounds")==3 && from(state.at("context"),"prompt")=="简洁\n回答";
+        action(Preferences,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && appearance.scale==115 && appearance.loose && value(Explain)=="翻译" &&
+              state.at("preferences").at("theme")=="dark";
+        action(Explain,BN_CLICKED);
+        saved=saved && value(Draft)=="翻译为中文：\r\n";
+        set(Draft,"");
+        begin({{"op","preferences"},{"owner",state.at("owner")},{"reset",true}});
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && appearance.scale==100 && !appearance.loose && value(Explain)=="讲解一个概念";
         auto fixture=run(path,Json{{"op","send"},{"owner",state.at("owner")},{"text","test question"}}.dump(),
             protect,[](const Text&){},stop,[](const Request&,const Sink& sink,const std::atomic_bool&){
                 sink("data: {\"type\":\"response.output_text.delta\",\"delta\":\"**test answer**\"}\n\n"
@@ -1488,6 +1649,7 @@ int launch(HINSTANCE instance,int show){
             continue;
         }
         if(m.message==WM_KEYDOWN && !settings && !busy && (GetKeyState(VK_CONTROL)&0x8000)){
+            if(m.wParam==VK_OEM_COMMA){action(Preferences,0);continue;}
             if(m.wParam=='B'){action(Bookmarks,0);continue;}
             if(m.wParam=='J'){action(Outline,0);continue;}
             if(m.wParam=='F'){action(FindMessage,0);continue;}

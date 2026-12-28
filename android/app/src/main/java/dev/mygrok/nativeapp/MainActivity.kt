@@ -62,6 +62,12 @@ class Client(app: Application) : AndroidViewModel(app) {
         error = ""
     }
 
+    internal fun handleFailure(task: JSONObject, result: JSONObject) {
+        error = result.getString("error")
+        val op = task.getString("op")
+        retry = if (result.optBoolean("retryable") && (op == "send" || op == "models")) task else null
+    }
+
     fun retryRequest() {
         val task = retry ?: return
         dismissFailure()
@@ -273,10 +279,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                     } else JSONObject(response.decodeToString())
                 }
                 when {
-                    result.has("error") -> {
-                        error = result.getString("error")
-                        if (result.optBoolean("retryable") && (op == "send" || op == "models")) retry = cmd
-                    }
+                    result.has("error") -> handleFailure(cmd, result)
                     op == "preferences" -> {
                         val prefs = result.getJSONObject("preferences")
                         val updated = JSONObject(state, state.keys().asSequence().toList().toTypedArray())

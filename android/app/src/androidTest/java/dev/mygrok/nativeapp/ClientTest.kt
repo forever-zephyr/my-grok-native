@@ -87,6 +87,24 @@ class ClientTest {
         Assert.assertTrue(starter.contains("原意"))
         ui.onNodeWithText("发送").assertIsEnabled()
         ui.onNodeWithText("制定计划").assertDoesNotExist()
+        // A failed upload must still require a second, explicit attachment confirmation.
+        ui.runOnIdle {
+            client.files = listOf(Pick("notes.txt", "example".encodeToByteArray()))
+            val task = command("send", client.owner, client.chat).put("text", client.draft).put("fork", client.fork)
+            client.handleFailure(task, JSONObject().put("error", "网络超时").put("retryable", true))
+        }
+        ui.onNodeWithText("再次计费", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("重新发送").performClick()
+        ui.onNodeWithText("向 Grok 发送附件？").assertIsDisplayed()
+        ui.onNodeWithText("取消").performClick()
+        ui.runOnIdle {
+            Assert.assertEquals(starter, client.draft)
+            Assert.assertEquals("notes.txt", client.files.single().name)
+            Assert.assertTrue("web_search" in client.tools)
+            Assert.assertEquals("", client.busy)
+            Assert.assertNull(client.retry)
+            client.files = emptyList()
+        }
         val b = Bridge {}
         val id = "local".encodeToByteArray()
         val raw = "test-fixture".encodeToByteArray()
