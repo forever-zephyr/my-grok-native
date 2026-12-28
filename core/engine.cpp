@@ -1,3 +1,4 @@
+#include "config.hpp"
 #include "chatgpt.hpp"
 #include "inputs.hpp"
 #include "accounts.hpp"
@@ -319,13 +320,17 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             result["markdown"]=std::move(text);
             return result;
         }
+        if(op=="dav") return syncConfiguration(d,j,cancel);
         if(op=="export") {
             d.exec("BEGIN");
             require(chat.empty() || !owner.empty());
             auto password=j.value("password","");
             bool originals=j.value("originals",false);
             require(!originals || !password.empty(),"包含附件时请设置备份密码");
-            auto file=backup(d,owner,chat,originals);
+            bool config=j.value("config",false);
+            require(!config || (!originals && chat.empty()));
+            auto file=config?configuration(d,owner):backup(d,owner,chat,originals);
+            require(!file.at("accounts").empty(),"没有可导出的账号");
             d.exec("COMMIT");
             if(!password.empty()) file=encryptBackup(file,password);
             return {{"backup",std::move(file)}};
@@ -519,6 +524,13 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
             } else if(op=="import") {
                 require(j.at("backup").dump().size()<=MaxFile);
+                if(j.at("backup").value("format","")=="my-grok-config"){
+                    applyConfiguration(d,j.at("backup"));
+                    auto result=snapshot(d,"","",0);
+                    result["summary"]="配置已按账号 ID 合并，保留对话和本机凭据。请核对导入的提示词。";
+                    d.exec("COMMIT");
+                    return result;
+                }
                 owner=restore(d,j.at("backup"),stats); chat.clear();
             } else if(op=="organize") {
                 organize(d,owner,j);

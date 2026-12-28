@@ -76,6 +76,7 @@ jobs:
           readelf -l -d package/mygrok > package/elf.txt
           if grep -E 'INTERP|NEEDED' package/elf.txt; then exit 1; fi
           python3 tests/cli.py package/mygrok
+          python3 tests/webdav.py package/mygrok
           /usr/bin/time -f 'CLI startup %e s, peak %M KiB, CPU %P' package/mygrok --db "$RUNNER_TEMP/startup.db" accounts
           python3 tools/sbom.py package/mygrok
           (cd package && sha256sum mygrok > mygrok.sha256)

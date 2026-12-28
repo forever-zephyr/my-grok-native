@@ -68,7 +68,12 @@ void help(){
   record 问题 回答      在官网记录账号保存问答
   show 对话ID           查看对话
   export 路径           新建 JSON 备份（默认明文，设置 MYGROK_BACKUP_PASSWORD 加密）
-  import 路径           导入备份，加密文件使用同一密码
+  config 路径           仅导出配置，密码规则与 export 相同
+  import 路径           导入配置或完整备份，加密文件使用同一密码
+  dav 操作              check 测试、sync 合并、push 本机优先、pull 远端优先、
+                        both 保留冲突双方、undo 恢复上次配置
+  WebDAV 环境变量       MYGROK_DAV_URL 为 HTTPS 文件地址，MYGROK_DAV_USER 与
+                        MYGROK_DAV_PASSWORD 可选，MYGROK_SYNC_PASSWORD 加密配置
   exec                  从标准输入读取一条共享引擎 JSON 命令
   --db 路径             默认 $XDG_DATA_HOME/mygrok/chat.db 或 ~/.local/share/mygrok/chat.db
   --owner ID            默认当前账号，api/local/web 指定时编辑
@@ -137,7 +142,16 @@ int execute(int argc,char** argv){
         auto pass=env("MYGROK_BACKUP_PASSWORD");
         require(pass.find_first_of("\r\n")==Text::npos,"备份密码不能换行");
         raw="LOCKED\n"+pass+"\n"+readFile(file);
-    }else if(cmd=="export"){
+    }else if(cmd=="dav"){
+        auto action=next();
+        j["op"]="dav";j["action"]=action;
+        if(action!="undo"){
+            j["url"]=env("MYGROK_DAV_URL");j["user"]=env("MYGROK_DAV_USER");
+            j["auth"]=env("MYGROK_DAV_PASSWORD");
+            j["password"]=secret("MYGROK_SYNC_PASSWORD","同步加密密码: ");
+        }
+    }else if(cmd=="export" || cmd=="config"){
+        j["config"]=cmd=="config";
         out=next();j["op"]="export";j["password"]=env("MYGROK_BACKUP_PASSWORD");
     }else if(cmd=="local" || cmd=="web" || cmd=="api"){
         j["op"]=cmd=="local"?"saveLocal":cmd=="web"?"saveWeb":"save";
@@ -162,7 +176,8 @@ int execute(int argc,char** argv){
     }else throw Error{"未知命令，请查看 -h"};
     require(pos==argc,"多余参数，请查看 -h");
     auto result=call(raw.empty()?j.dump():raw);
-    if(cmd=="export") createFile(out,result.at("backup").dump());
+    if(cmd=="export" || cmd=="config") createFile(out,result.at("backup").dump());
+    else if(cmd=="dav") std::cout<<result.at("summary").get<Text>()<<'\n';
     else if(cmd=="ask"){std::cout<<'\n';logLine("INFO","对话 ID "+result.at("chat").get<Text>());}
     else if(cmd=="accounts") std::cout<<result.at("accounts").dump(2)<<'\n';
     else if(cmd=="history") std::cout<<result.at("chats").dump(2)<<'\n';

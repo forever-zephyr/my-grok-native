@@ -58,6 +58,15 @@ Text trustRoots() {
 }
 #endif
 }
+#ifdef __ANDROID__
+namespace detail {
+void androidRoots(CURL* h){
+    static Text roots=trustRoots();
+    curl_blob data{roots.data(),roots.size(),CURL_BLOB_NOCOPY};
+    ok(curl_easy_setopt(h,CURLOPT_CAINFO_BLOB,&data));
+}
+}
+#endif
 void https(const Request& request,const Sink& sink,const std::atomic_bool& cancel) {
     static const auto init=curl_global_init(CURL_GLOBAL_DEFAULT);
     ok(init);
@@ -106,11 +115,7 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
     ok(curl_easy_setopt(h,CURLOPT_SSL_VERIFYHOST,2L));
     ok(curl_easy_setopt(h,CURLOPT_SSLVERSION,long(CURL_SSLVERSION_TLSv1_2)));
 #ifdef __ANDROID__
-    if(!request.local){
-        static Text roots=trustRoots();
-        curl_blob data{roots.data(),roots.size(),CURL_BLOB_NOCOPY};
-        ok(curl_easy_setopt(h,CURLOPT_CAINFO_BLOB,&data));
-    }
+    if(!request.local) detail::androidRoots(h);
 #endif
     ok(curl_easy_setopt(h,CURLOPT_PROXY,request.proxy.c_str()));
     ok(curl_easy_setopt(h,CURLOPT_NOPROXY,""));
