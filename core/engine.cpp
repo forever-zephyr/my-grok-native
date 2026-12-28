@@ -22,6 +22,10 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
         Json p={{"name",profiles.get(1)},{"model",profiles.get(2)},{"proxy",profiles.get(3)},{"chats",Json::array()}};
         if(chat.empty()) ChatContext::read(d,profiles.get(0),{}).exportTo(p);
         if(chat.empty() && Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{profiles.get(0)}).next()) p["follow"]=false;
+        if(chat.empty()){
+            auto prefs=preferences(d,profiles.get(0));
+            if(prefs!=defaultPreferences()) p["preferences"]=std::move(prefs);
+        }
         exportFolders(d,profiles.get(0),chat,p);
         auto favorites=favoriteModels(d,profiles.get(0));
         if(!favorites.empty()) p["favorites"]=std::move(favorites);
@@ -67,7 +71,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
     require(!profiles.empty(),"备份里没有账号");
     require(profiles.size()<=256,"单次最多导入 256 个账号");
     for(auto& p:profiles) {
-        require(p.size()==4+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders"))+size_t(p.contains("follow")));
+        require(p.size()==4+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders"))+size_t(p.contains("follow"))+size_t(p.contains("preferences")));
         Profile profile(p);
         auto original=profile.name;
         int suffix=1;
@@ -81,6 +85,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
         }
         auto id=addProfile(d,profile);
         if(first.empty()) first=id;
+        if(p.contains("preferences")) savePreferences(d,id,p.at("preferences"));
         if(!p.value("follow",true)) Query(d,"INSERT INTO manual_scroll(owner) VALUES(?)",{id}).next();
         if(p.contains("context")) ChatContext::from(p.at("context"),true).save(d,id,{});
         if(p.contains("favorites")) {
@@ -225,6 +230,13 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             d.exec("COMMIT");
             return result;
         }
+        if(op=="preferences"){
+            d.exec("BEGIN IMMEDIATE");
+            savePreferences(d,owner,j.value("reset",false)?defaultPreferences():j.at("preferences"));
+            auto result=preferences(d,owner);
+            d.exec("COMMIT");
+            return {{"preferences",std::move(result)}};
+        }
         if(op=="draft"){
             d.exec("BEGIN IMMEDIATE");
             storeDraft(d,owner,chat,j);
@@ -318,7 +330,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 send(req,[&](const Text& s){stream.feed(s);},cancel);
                 if(cancel) throw Error{"已停止，输入已保留"};
                 stream.feed("\n\n");
-                require(stream.done && !trim(stream.answer).empty(),"响应不完整，未写入历史");
+                if(!stream.done || trim(stream.answer).empty()) throw Error{"响应不完整，未写入历史",true};
             } catch(...) {
                 if(!attachments.cleanup()) throw Error{"发送未完成，临时文档删除失败，请在官方文件管理中核对"};
                 throw;
@@ -451,7 +463,11 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         if(cleanupFailed) result["warning"]="对话已保存，临时文档删除失败，请在官方文件管理中核对";
         d.exec("COMMIT");
         return result;
-    } catch(const Error& e) {return {{"error",e.message}};}
+    } catch(const Error& e) {
+        Json result={{"error",e.message}};
+        if(e.retryable && !cancel) result["retryable"]=true;
+        return result;
+    }
       catch(const Json::exception&) {return {{"error","数据格式有误，未保存更改"}};}
       catch(...) {return {{"error","操作失败，请检查本机存储和密钥保护设置"}};}
 }

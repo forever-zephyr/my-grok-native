@@ -92,6 +92,8 @@ struct Db {
              "CREATE TABLE IF NOT EXISTS message_marks(id INTEGER PRIMARY KEY AUTOINCREMENT,"
              "turn INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,"
              "side TEXT NOT NULL CHECK(side IN ('q','a')),UNIQUE(turn,side));"
+             "CREATE TABLE IF NOT EXISTS preferences(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,"
+             "settings TEXT NOT NULL);"
              "CREATE TABLE IF NOT EXISTS manual_scroll(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS turn_info(turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,"
              "info TEXT NOT NULL);"
@@ -145,7 +147,9 @@ Text addTurn(Db&,const Text&,const Text&,const Text&,const Json& info=Json::obje
 void storeDraft(Db&,const Text& owner,const Text& chat,const Json&);
 Json loadDraft(Db&,const Text& owner,const Text& chat);
 void consumeDraft(Db&,const Text& owner,const Text& chat,const Text& fork,const Text& submitted);
-Json starters();
+Json defaultPreferences();
+Json preferences(Db&,const Text& owner);
+void savePreferences(Db&,const Text& owner,const Json& value);
 Json messageIndex(Db&,const Text& owner,const Text& chat,int page,const Json&);
 Json jumpTurn(Db&,const Text& owner,const Text& chat,int page,const Json&);
 Json markMessage(Db&,const Text& owner,const Text& chat,const Json&);

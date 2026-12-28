@@ -38,11 +38,48 @@ void consumeDraft(Db& d,const Text& owner,const Text& chat,const Text& fork,cons
               {owner,chat,fork,submitted}).next();
 }
 
-Json starters(){
-    return Json::array({
+Json defaultPreferences(){
+    auto prompts=Json::array({
         {{"title","讲解一个概念"},{"prompt","请用通俗的语言和一个具体例子，帮我理解："}},
         {{"title","润色文字"},{"prompt","请保留原意，让这段话更简洁自然："}},
         {{"title","制定计划"},{"prompt","请帮我把这个目标分解成可执行的步骤："}}
     });
+    return {{"theme","system"},{"size",100},{"loose",false},{"starters",std::move(prompts)}};
+}
+
+Json preferences(Db& d,const Text& owner){
+    Query row(d,"SELECT settings FROM preferences WHERE owner=?",{owner});
+    return row.next()?parse(row.get(0)):defaultPreferences();
+}
+
+void savePreferences(Db& d,const Text& owner,const Json& value){
+    Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
+    require(value.is_object() && value.size()==4 && value.at("loose").is_boolean());
+    auto theme=field(value,"theme",6);
+    require(theme=="system" || theme=="dark" || theme=="light","不支持的主题");
+    const auto& size=value.at("size");
+    require(size.is_number_integer() && (size==90 || size==100 || size==115 || size==130),"不支持的字号");
+    const auto& prompts=value.at("starters");
+    require(prompts.is_array() && prompts.size()==3,"请设置三个快捷开场");
+    Json normalized=value;
+    std::set<Text> titles;
+    for(size_t i=0;i<prompts.size();++i){
+        const auto& item=prompts[i];
+        require(item.is_object() && item.size()==2);
+        auto title=trim(field(item,"title",48));
+        require(std::none_of(title.begin(),title.end(),[](unsigned char c){return c<32 || c==127;}) &&
+                titles.insert(title).second,"快捷开场名称不能重复或包含控制字符");
+        auto prompt=field(item,"prompt",4096);
+        Text lines;
+        for(size_t n=0;n<prompt.size();++n){
+            if(prompt[n]=='\r'){
+                if(n+1<prompt.size() && prompt[n+1]=='\n') ++n;
+                lines+='\n';
+            }else lines+=prompt[n];
+        }
+        normalized["starters"][i]={{"title",title},{"prompt",std::move(lines)}};
+    }
+    if(normalized==defaultPreferences()) Query(d,"DELETE FROM preferences WHERE owner=?",{owner}).next();
+    else Query(d,"INSERT OR REPLACE INTO preferences(owner,settings) VALUES(?,?)",{owner,normalized.dump()}).next();
 }
 }

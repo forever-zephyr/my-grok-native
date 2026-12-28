@@ -16,7 +16,7 @@ int main(){
     Transport fake=[&](const Request& req,const Sink& sink,const std::atomic_bool&){
         ++requests;
         CHECK(req.body.find("private-draft")==Text::npos);
-        if(fail) throw Error{"offline"};
+        if(fail) throw Error{"offline",true};
         sink("data: {\"type\":\"response.output_text.delta\",\"delta\":\"reply\"}\n\n"
              "data: {\"type\":\"response.completed\"}\n\n");
     };
@@ -31,6 +31,30 @@ int main(){
     Text two=exec(profile).at("owner");
     auto starters=view(one).at("starters");
     CHECK(starters.size()==3 && !starters[1].at("prompt").get<Text>().empty());
+    const auto defaults=view(one).at("preferences");
+    auto prefs=defaults;
+    prefs["theme"]="dark";
+    prefs["size"]=115;
+    prefs["loose"]=true;
+    prefs["starters"][1]={{"title"," 翻译 "},{"prompt","Translate:\r\n"}};
+    Json edit={{"op","preferences"},{"owner",one},{"preferences",prefs}};
+    auto changed=exec(edit).at("preferences");
+    CHECK(changed.at("starters")[1].at("prompt")=="Translate:\n");
+    CHECK(view(one).at("starters")[1].at("title")=="翻译" && view(two).at("preferences")==defaults);
+    auto copy=exec({{"op","export"},{"owner",one}}).at("backup");
+    CHECK(exec({{"op","import"},{"backup",copy}}).at("preferences")==changed);
+    for(const auto& bad:Json::array({-1,0,99,101,300,100.0,"100"})){
+        edit["preferences"]["size"]=bad;
+        CHECK(exec(edit).contains("error") && view(one).at("preferences")==changed);
+    }
+    edit["preferences"]=prefs;
+    edit["preferences"]["starters"][2]["title"]="翻译";
+    CHECK(exec(edit).contains("error"));
+    copy["accounts"][0]["preferences"]["starters"][2]["prompt"]=Text(4097,'x');
+    CHECK(exec({{"op","import"},{"backup",copy}}).contains("error"));
+    CHECK(view(one).at("accounts").size()==3);
+    edit["reset"]=true;
+    CHECK(exec(edit).at("preferences")==defaults);
     CHECK(draft(one,"","草稿\n😃").at("saved")==true);
     CHECK(view(one).at("draft").at("text")=="草稿\n😃");
     CHECK(view(two).at("draft").empty() && requests==0);
@@ -38,7 +62,8 @@ int main(){
     CHECK(draft(one,"","first").at("saved")==true);
     Json send={{"op","send"},{"owner",one},{"text","first"}};
     fail=true;
-    CHECK(exec(send).contains("error"));
+    CHECK(exec(send).at("retryable")==true && requests==1);
+    CHECK(view(one).at("chats").empty());
     CHECK(view(one).at("draft").at("text")=="first");
     fail=false;
     auto result=exec(send);

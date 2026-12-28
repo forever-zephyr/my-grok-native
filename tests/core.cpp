@@ -63,7 +63,10 @@ int main() {
     CHECK(exec(a).at("accounts")[0]["ready"]==true);
     q["text"]="second"; CHECK(exec(q).at("turns").size()==2);
     for(auto text:{"broken","cancel"}) {
-        q["text"]=text; CHECK(exec(q).contains("error"));stop=false;
+        q["text"]=text;
+        auto failure=exec(q);
+        CHECK(failure.contains("error") && failure.value("retryable",false)==(Text(text)=="broken"));
+        stop=false;
     }
     CHECK(lastAuth=="alice:password-fixture");
     auto file=exec({{"op","export"}}).at("backup");

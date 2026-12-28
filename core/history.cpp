@@ -78,10 +78,12 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
         }
         std::reverse(messages.begin(),messages.end());
     }
-    return {{"accounts",std::move(accounts)},{"owner",owner},{"chat",chat},{"chats",std::move(chats)},{"model",model},
+    auto prefs=preferences(d,owner);
+    auto prompts=!owner.empty() && chat.empty()?prefs.at("starters"):Json::array();
+    return {{"preferences",std::move(prefs)},{"accounts",std::move(accounts)},{"owner",owner},{"chat",chat},{"chats",std::move(chats)},{"model",model},
             {"follow",!Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{owner}).next()},
             {"folders",folderList(d,owner)},{"folder",folder},
-            {"draft",loadDraft(d,owner,chat)},{"starters",!owner.empty() && chat.empty()?starters():Json::array()},
+            {"draft",loadDraft(d,owner,chat)},{"starters",std::move(prompts)},
             {"turns",std::move(messages)},{"context",ChatContext::read(d,owner,chat).view()},{"more",more},{"page",page},{"search",search},
             {"title",title},{"pinned",pinned},{"favorites",favoriteModels(d,owner)},{"older",older},{"before",before}};
 }

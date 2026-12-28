@@ -129,11 +129,18 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
     long code=0;
     curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);
     if(code==401 || code==403) throw Error{"请检查 API Key 和访问权限"};
-    if(code==429) throw Error{"请求受限，请检查额度或稍后重试"};
+    if(code==429) throw Error{"请求受限，请检查额度或稍后重试",true};
+    if(code==408 || code==500 || code==502 || code==503 || code==504)
+        throw Error{"服务暂时不可用，HTTP "+std::to_string(code),true};
     if(deleting && code==404) return;
     if(code==400 || code==404) throw Error{"请检查模型 ID 和输入内容"};
     if(code!=0 && (code<200 || code>=300)) throw Error{"服务请求失败，HTTP "+std::to_string(code)};
     if(rc==CURLE_PEER_FAILED_VERIFICATION) throw Error{"TLS 证书校验失败，连接已阻止"};
+    // Only offer a user-initiated retry. A lost response can still be billed.
+    if(rc==CURLE_OPERATION_TIMEDOUT) throw Error{"请求超时，请检查网络后重试",true};
+    if(rc==CURLE_COULDNT_RESOLVE_HOST || rc==CURLE_COULDNT_RESOLVE_PROXY || rc==CURLE_COULDNT_CONNECT ||
+       rc==CURLE_SEND_ERROR || rc==CURLE_RECV_ERROR || rc==CURLE_PARTIAL_FILE || rc==CURLE_GOT_NOTHING)
+        throw Error{"连接中断，请检查网络或此账号的代理",true};
     if(rc!=CURLE_OK || code<200 || code>=300) throw Error{"连接失败，请检查网络或此账号的代理"};
 }
 }
