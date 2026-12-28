@@ -14,7 +14,7 @@ My Grok 的独立轻量版，使用 C++17 共享聊天、账号、网络和存�
 4. 切换账号时，列表只显示当前账号的对话。新建对话使用该账号的默认模型，旧对话保留原模型，也能单独切换。Windows 支持 `Ctrl+Enter` 发送、`Ctrl+N` 新建对话。
 5. 「退出账号」清除本机保存的密钥和代理认证，保留历史。「删除账号」同时删除该账号的本地对话。需要在服务端撤销密钥时，请到官方控制台操作。
 
-**API 独立计费**。当前版本使用[官方 API](https://docs.grok.com/developers/quickstart)，尚未接入个人订阅 OAuth、GitHub 登录或网页会话。0.11.0 支持本机用量统计、阅读主题、可编辑快捷开场、手动重试、消息收藏、对话目录、流式滚动控制、对话内查找、引用、按轮删除、代码块复制、文件夹和批量移动、本地文字草稿、按账号和对话设置上下文、旧版候选消息与附件迁移、图片、文档、指定的服务端工具和系统语音。暂不支持其他模型提供商。
+**API 独立计费**。当前版本使用[官方 API](https://docs.grok.com/developers/quickstart)，尚未接入个人订阅 OAuth、GitHub 登录或网页会话。0.12.0 支持本机图片预览、用量统计、阅读主题、可编辑快捷开场、手动重试、消息收藏、对话目录、流式滚动控制、对话内查找、引用、按轮删除、代码块复制、文件夹和批量移动、本地文字草稿、按账号和对话设置上下文、旧版候选消息与附件迁移、图片、文档、指定的服务端工具和系统语音。暂不支持其他模型提供商。
 
 Actions 提供测试构建。Windows 程序未做代码签名。Android 使用运行器生成的临时测试签名，不同构建可能无法直接覆盖安装，升级前请先导出备份。请勿将测试构建当作正式签名版本分发。
 
@@ -63,7 +63,7 @@ Android 点顶部账号名称，再点「用量统计」。Windows 点账号旁�
 - Android 点顶部账号名，再点「外观与快捷开场」。Windows 点左栏「偏好…」或按 `Ctrl+,`。每个账号单独保存设置，保存前可以预览。
 - 主题可选跟随系统、浅色或深色。Android 应用于整个应用，Windows 应用于聊天阅读区，其他控件使用系统配色，系统高对比度优先。消息字号可选 90%、100%、115%、130%，可开启宽松行距。历史消息和正在生成的回复使用相同的阅读设置。
 - 三个开场都可编辑。名称不能重复，每个名称最多 48 个 UTF-8 字节，内容最多 4096 字节。还原前会要求确认，现有草稿会保留。开场明文保存在本机，随账号备份迁移，不写入单对话备份。请勿填写密钥。导入后请核对内容再发送。旧版客户端可能无法读取含自定义偏好的备份。
-- 网络超时、连接中断、部分服务端临时错误或回复传输中断时，可选择手动重试。不会自动重发。**上一次请求可能已经计费**，重新发送可能再次计费，附件也需要重新确认。Windows 重试时重新读取所选路径的文件。主动停止、凭据错误和证书验证失败不会触发重试提示。
+- 网络超时、连接中断、部分服务端临时错误或回复传输中断时，可选择手动重试。不会自动重发。**上一次请求可能已经计费**，重新发送可能再次计费，附件也需要重新确认。重试使用选取时读入的附件内容。如需发送更新后的文件，请移除后重新选择。主动停止、凭据错误和证书验证失败不会触发重试提示。
 
 ## 草稿与快捷开场
 
@@ -90,7 +90,16 @@ Android 点顶部账号名称，再点「用量统计」。Windows 点账号旁�
 
 ## 附件、工具与语音
 
-- 在输入框附近点「附件」选择文件，发送前确认文件名。Android 点已选文件可移除，Windows 再点「附件」管理。每条消息最多 4 个文件，合计 8 MiB。空白提问默认发送「请分析所附内容。」
+### 发送前核对图片
+
+- **Android** 点「预览 · 文件名」打开 JPEG、PNG 或 WebP。可双击、双指缩放或拖动，点「关闭预览」保留附件，点「移除附件」取消选择。其他文件点名称旁的 × 移除。
+- **Windows** 再点「附件」打开管理菜单，选择「预览」查看 JPEG 或 PNG，也可单独移除文件。Windows 仍可发送 WebP，暂不提供 WebP 预览。
+- **已恢复的原件** 在 Android 消息附件旁点「预览」，Windows 在「版本/附件」菜单中选择对应图片。只有名称的附件无法预览。预览不会另存、上传、改变原图或访问 Markdown 中的远程地址。
+- 按需在后台解码一张静态预览图，最长边最多 1280 像素。超过 2400 万像素或单边超过 16384 像素时跳过预览。预览限制不改变发送的文件大小上限。
+
+### 选择和发送
+
+- 在输入框附近点「附件」选择文件，发送前确认文件名。两端都使用选取时读入的内容，原文件后续变更不会改变本次发送。每条消息最多 4 个文件，合计 8 MiB。空白提问默认发送「请分析所附内容。」
 - [JPEG、PNG 和 WebP](https://docs.grok.com/developers/model-capabilities/images/understanding) 随当前请求发送。UTF-8 文本（如 TXT、Markdown、CSV、JSON、日志或常见源代码）连同文件名作为输入发送，单个最多 256 KiB。请先检查文件中的隐私信息。
 - [PDF、DOCX、XLSX 和 PPTX](https://docs.grok.com/developers/model-capabilities/files/chat-with-files) 使用通用文件名上传到 [Files API](https://docs.grok.com/developers/files/managing-files)。客户端请求一小时有效期，服务端确认有效期后才发送问题。请求结束、失败或取消后，客户端会通过原账号及代理尝试删除已取得 ID 的文件。中断、断网或服务异常可能使文件残留，可在[官方文件管理](https://console.x.ai/team/default/files)核对。
 - 新发送的附件只记录名称，不保存原文。后续轮次只携带文本问答，重新分析文件需要再次选择。回答可能引用文件内容，也会随历史保存和导出。
@@ -133,7 +142,7 @@ Android 打开顶部账号菜单，可导出全部账号或当前账号，在「
 
 在 GitHub 上 fork 后启用 Actions，选择 **Build and test → Run workflow**。推送到 main 或提交 PR 也会触发。无需配置真实 API Key、签名凭据或自托管运行器。只使用 GitHub Actions 进行构建和测试。
 
-Linux 使用 AddressSanitizer 与 UndefinedBehaviorSanitizer 检查共享代码。测试覆盖用量分组与日期边界、分支和导入去重、基于旧版表结构生成的 SQLite ZIP 样本、候选版本切换、附件原件恢复、加密往返、错误密码回滚、会话隔离、Markdown 渲染和模拟的附件提交、删除、工具与引用。Windows 运行同一套核心用例，并验证 Win32 窗口、Unicode、代理认证的保存与清除和 DPAPI。Android 分别构建 ARM64 与 x86_64，使用托管模拟器验证 Compose 录入、JNI、Keystore、模型切换、收藏、工具开关、无效附件拒绝、版本切换与导入导出。测试不会登录真实账号或产生推理费用，无法替代真实 API、代理和物理设备验收。
+Linux 使用 AddressSanitizer 与 UndefinedBehaviorSanitizer 检查共享代码。测试覆盖用量分组与日期边界、分支和导入去重、基于旧版表结构生成的 SQLite ZIP 样本、候选版本切换、附件原件恢复、加密往返、错误密码回滚、会话隔离、Markdown 渲染和模拟的附件提交、删除、工具与引用。Windows 运行同一套核心用例，并验证选取后原文件删除时的图片预览、Win32 窗口、Unicode、代理认证的保存与清除和 DPAPI。Android 分别构建 ARM64 与 x86_64，使用托管模拟器验证 Compose 录入、JNI、Keystore、模型切换、收藏、工具开关、图片预览与移除、无效附件拒绝、版本切换与导入导出。测试不会登录真实账号或产生推理费用，无法替代真实 API、代理和物理设备验收。
 
 ### 如何核对开源依赖
 
@@ -153,4 +162,4 @@ Android 使用上游发布的 AAR 和 JAR。[运行依赖清单](tools/android-r
 | [MD4C 0.6.0](https://github.com/mity/md4c/tree/v0.6.0) | MIT | 原生 Markdown 解析和字符实体解码 |
 | [AndroidX](https://android.googlesource.com/platform/frameworks/support/)、[Kotlin](https://github.com/JetBrains/kotlin)、[kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines) | Apache-2.0 | Android 界面与生命周期 |
 
-各 Android 依赖版本见 [Gradle 配置](android/app/build.gradle.kts)。Windows 使用系统提供的 Schannel、DPAPI、Win32、SAPI 和通用对话框。这些属于平台接口，受 Windows 自身许可约束。项目不附带第三方闭源网络 SDK。
+各 Android 依赖版本见 [Gradle 配置](android/app/build.gradle.kts)。图片显示使用 Android BitmapFactory 和 Windows Imaging Component 的系统 JPEG、PNG 解码器。Windows 还使用系统提供的 Schannel、DPAPI、Win32、SAPI 和通用对话框。这些属于平台接口，受 Windows 自身许可约束。项目不附带第三方闭源网络 SDK。

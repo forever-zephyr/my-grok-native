@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "preview.hpp"
 #include <cstdio>
 #include <iostream>
 #include <stdexcept>
@@ -6,6 +7,13 @@ using namespace native;
 #define CHECK(x) do{if(!(x)) throw std::runtime_error("failed on line "+std::to_string(__LINE__));}while(false)
 
 int main(){
+    CHECK(previewSample(1,1)==1 && previewSample(1280,10)==1 && previewSample(1281,1)==2);
+    CHECK(previewSample(4000,6000)==8 && previewSample(6001,4000)==0);
+    CHECK(previewSample(16384,1)==16 && previewSample(16385,1)==0);
+    CHECK(previewSample(0,1)==0 && previewSample(-1,1)==0 && previewSample(INT64_MAX,INT64_MAX)==0);
+    CHECK(pictureFormat("bad.png").empty() && pictureFormat("RIFF").empty());
+    CHECK(pictureFormat("RIFF1234WEBPabcdef")=="image/webp");
+    CHECK(pictureFormat("\xff\xd8\xff" "123456789")=="image/jpeg");
     const char* db="inputs.db";
     std::remove(db);
     std::atomic_bool stop{false};

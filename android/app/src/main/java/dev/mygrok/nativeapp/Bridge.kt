@@ -15,6 +15,7 @@ class Bridge(private val onText: (String) -> Unit) {
     fun invoke(path: ByteArray, command: ByteArray, files: Array<ByteArray> = emptyArray()): ByteArray? =
         dispatch(path,command,files)
     private external fun dispatch(path: ByteArray, command: ByteArray, files: Array<ByteArray>): ByteArray?
+    external fun previewSample(width: Int, height: Int): Int
     external fun cancel()
     fun delta(bytes: ByteArray) = onText(bytes.decodeToString())
 

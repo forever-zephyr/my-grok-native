@@ -144,6 +144,13 @@ class Client(app: Application) : AndroidViewModel(app) {
     val reader = Reader(app) { error = it }
     var files by mutableStateOf(listOf<Pick>())
     var tools by mutableStateOf(setOf<String>())
+    internal var preview by mutableStateOf<PictureRequest?>(null)
+    internal suspend fun recoveredPicture(task: JSONObject): ByteArray = withContext(storage) {
+        val bytes = checkNotNull(bridge.invoke(path, ("FILE\n" + task).encodeToByteArray()))
+        require(bytes.firstOrNull() == 0.toByte())
+        bytes
+    }
+    internal fun previewSample(width: Int, height: Int) = bridge.previewSample(width, height)
     var confirmUpload by mutableStateOf(false)
     private var pickerFor: Pair<String,String>? = null
     fun markPicker() { pickerFor = owner to chat }
@@ -333,6 +340,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                             reader.stop()
                             pickerFor = null
                             confirmUpload = false
+                            preview = null
                             files=emptyList()
                             tools=emptySet()
                             restoreDraft(result)
@@ -411,6 +419,7 @@ class MainActivity : ComponentActivity() {
             else export.launch("my-grok-$scope.json")
         }
     }
+    vm.preview?.let { key(it) { PictureDialog(vm, it) } }
     if(vm.confirmUpload) AlertDialog(onDismissRequest={vm.confirmUpload=false},
         title={Text("向 Grok 发送附件？")},
         text={Text(vm.files.joinToString("\n"){it.name}+"\n\n图片和文本只随本次请求发送。PDF 和 Office 文档将临时上传，设定 1 小时过期，结束时尝试删除。附件名会写入历史。")},

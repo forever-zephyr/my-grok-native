@@ -1,4 +1,5 @@
 #include "inputs.hpp"
+#include "preview.hpp"
 #include "internal.hpp"
 #include <mbedtls/base64.h>
 
@@ -16,17 +17,10 @@ Text kind(const Text& name,const Text& bytes){
     auto ext=name.substr(pos+1);
     for(char& c:ext) if(c>='A' && c<='Z') c=char(c+32);
     constexpr auto mismatch="附件内容与扩展名不符";
-    if(ext=="jpg" || ext=="jpeg"){
-        require(bytes.size()>10 && bytes.compare(0,3,"\xff\xd8\xff")==0,mismatch);
-        return "image/jpeg";
-    }
-    if(ext=="png"){
-        require(bytes.size()>24 && bytes.compare(0,8,"\x89PNG\r\n\x1a\n")==0,mismatch);
-        return "image/png";
-    }
-    if(ext=="webp"){
-        require(bytes.size()>16 && bytes.compare(0,4,"RIFF")==0 && bytes.compare(8,4,"WEBP")==0,mismatch);
-        return "image/webp";
+    if(ext=="jpg" || ext=="jpeg" || ext=="png" || ext=="webp"){
+        Text expected="image/"+(ext=="jpg"?Text("jpeg"):ext);
+        require(pictureFormat(bytes)==expected,mismatch);
+        return expected;
     }
     if(ext=="pdf"){
         require(bytes.rfind("%PDF-",0)==0,mismatch);

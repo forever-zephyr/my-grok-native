@@ -129,8 +129,13 @@ internal val toolLabels = linkedMapOf("web_search" to "网页搜索", "x_search"
     }
     if (vm.files.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         vm.files.forEach { file ->
-            InputChip(selected=true, onClick={vm.files = vm.files - file}, enabled=idle, label={
-                Text(file.name + "  ×",Modifier.widthIn(max=190.dp),maxLines=1,overflow=TextOverflow.Ellipsis)
+            val picture = pictureMime(file.name) != null
+            InputChip(selected=true, onClick={
+                if (picture) vm.preview = PictureRequest(file.name, pick = file)
+                else vm.files = vm.files - file
+            }, enabled=idle, label={
+                Text(if (picture) "预览 · ${file.name}" else "${file.name}  ×",
+                    Modifier.widthIn(max=210.dp), maxLines=1, overflow=TextOverflow.Ellipsis)
             })
         }
     }

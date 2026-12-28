@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "preview.hpp"
 #include <jni.h>
 #include <mutex>
 
@@ -88,4 +89,9 @@ Java_dev_mygrok_nativeapp_Bridge_dispatch(JNIEnv* e,jobject self,jbyteArray path
         if(e->ExceptionCheck()) e->ExceptionClear();
         return nullptr;
     }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_mygrok_nativeapp_Bridge_previewSample(JNIEnv*,jobject,jint width,jint height){
+    return native::previewSample(width,height);
 }

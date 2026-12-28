@@ -100,6 +100,33 @@ class ClientTest {
         Assert.assertTrue(starter.contains("原意"))
         ui.onNodeWithText("发送").assertIsEnabled()
         ui.onNodeWithText("制定计划").assertDoesNotExist()
+        val png = java.io.ByteArrayOutputStream().use { output ->
+            val bitmap = android.graphics.Bitmap.createBitmap(2, 1, android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.BLUE)
+            Assert.assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output))
+            output.toByteArray()
+        }
+        ui.runOnIdle { client.files = listOf(Pick("photo.PNG", png)) }
+        ui.onNodeWithText("预览 · photo.PNG").performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithContentDescription("本机图片预览").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("2 × 1", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("关闭预览").performClick()
+        ui.runOnIdle { Assert.assertArrayEquals(png, client.files.single().data) }
+        ui.onNodeWithText("预览 · photo.PNG").performClick()
+        ui.onNodeWithText("移除附件").performClick()
+        ui.runOnIdle {
+            Assert.assertTrue(client.files.isEmpty())
+            client.files = listOf(Pick("broken.png", byteArrayOf(1, 2, 3)))
+        }
+        ui.onNodeWithText("预览 · broken.png").performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithText("无法预览", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("移除附件").performClick()
+        ui.runOnIdle {
+            Assert.assertTrue(client.files.isEmpty())
+            Assert.assertEquals(starter, client.draft)
+            Assert.assertTrue("web_search" in client.tools)
+            Assert.assertFalse(client.confirmUpload)
+        }
         // A failed upload must still require a second, explicit attachment confirmation.
         ui.runOnIdle {
             client.files = listOf(Pick("notes.txt", "example".encodeToByteArray()))

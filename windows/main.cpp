@@ -6,7 +6,7 @@
 #include <wincrypt.h>
 #include "engine.hpp"
 #include "conversation.hpp"
-#include "media.hpp"
+#include "picture.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -39,7 +39,9 @@ std::thread worker;
 std::atomic_bool stop{false};
 std::mutex gate;
 media::Speech speech;
-std::vector<fs::path> attachments;
+media::Batch attachments;
+media::Picture picture;
+bool smokePicture=false;
 std::set<Text> enabledTools;
 void stopSpeech();
 const Json& current();
@@ -495,7 +497,7 @@ void writeBackup(const fs::path& file,const Buffer& contents){
         DeleteFileW(temp.c_str());throw Error{"无法保存文件，原文件已保留"};
     }
 }
-void begin(Json cmd,fs::path file={}){
+void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
     if(busy) return;
     stopSpeech();
     KillTimer(win,4);
@@ -513,12 +515,37 @@ void begin(Json cmd,fs::path file={}){
     if(operation=="models") set(settings?Fetch:ModelList,"停止");
     set(Status,"正在处理…");layout();
     SetTimer(win,1,65,nullptr);
-    worker=std::thread([cmd=std::move(cmd),file,draft=std::move(draft),prior=std::move(draftWrite),paths=operation=="send"?attachments:std::vector<fs::path>{}]() mutable {
+    worker=std::thread([cmd=std::move(cmd),file,draft=std::move(draft),prior=std::move(draftWrite),paths=std::move(paths)]() mutable {
         try{
             bool saved=!prior.valid() || prior.get();
             if(!draft.is_null()) saved=persistDraft(draft);
             if(!saved){
                 completed={{"draftFailed",true},{"error","草稿保存失败，输入已保留。请检查存储空间。"}};
+                PostMessageW(win,Finished,0,0);
+                return;
+            }
+            // The UI cannot change the batch while busy. Publish the new selection only after join.
+            if(operation=="pick"){
+                attachments.append(paths);
+                completed=Json::object();
+                PostMessageW(win,Finished,0,0);
+                return;
+            }
+            if(operation=="preview"){
+                completed=Json::object();
+                if(cmd.contains("picked")){
+                    int i=cmd.at("picked").get<int>();
+                    picture=media::decodePicture(attachments.names.at(i),attachments.bytes.at(i),i);
+                }else{
+                    cmd["op"]="attachment";
+                    auto original=run(path,cmd.dump(),protect,{},stop);
+                    if(original.contains("error")) completed=std::move(original);
+                    else{
+                        const auto& data=original.at("bytes").get_binary();
+                        picture=media::decodePicture(wide(from(cmd,"name")),
+                            {reinterpret_cast<const char*>(data.data()),data.size()},-1);
+                    }
+                }
                 PostMessageW(win,Finished,0,0);
                 return;
             }
@@ -539,7 +566,8 @@ void begin(Json cmd,fs::path file={}){
                 raw=(cmd.value("originals",false)?"MEDIA!\n"+password+"\n":
                      password.empty()?"IMPORT\n":"LOCKED\n"+password+"\n")+bytes;
             }
-            completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop,https,media::read(paths));
+            static const std::vector<Text> empty;
+            completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop,https,operation=="send"?attachments.bytes:empty);
             if(operation=="attachment" && completed.contains("bytes"))
                 writeBackup(file,completed.at("bytes").get_binary());
             if(operation=="transcript" && completed.contains("markdown"))
@@ -572,8 +600,20 @@ void finish(){
     const bool quoted=operation=="quote" && !completed.contains("error");
     const bool retry=completed.value("retryable",false) && !stop && (operation=="send" || operation=="models");
     if(completed.contains("error")){
-        if(!settings) render();
+        if(!settings && operation!="preview" && operation!="pick") render();
         set(Status,from(completed,"error"));
+    }else if(operation=="pick"){
+        mediaLabels();
+        set(Status,"已载入本机，点击「附件」可预览或移除。文件更新后请重新选择。");
+    }else if(operation=="preview"){
+        picture.test=smoke;
+        auto choice=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(780),win,media::pictureDialog,(LPARAM)&picture);
+        if(smoke) smokePicture=choice==IDOK && picture.width==1 && picture.height==1 && picture.pixels.size()==4;
+        if(choice==783 && picture.index>=0 && size_t(picture.index)<attachments.size()){
+            attachments.remove(size_t(picture.index));mediaLabels();
+        }
+        picture={};
+        set(Status,choice==-1?"无法打开预览窗口":choice==783?"已移除附件":"已关闭本机预览");
     }else if(operation=="preferences"){
         const auto selected=msg(TurnList,CB_GETCURSEL);
         state["preferences"]=std::move(completed.at("preferences"));
@@ -1235,6 +1275,11 @@ void action(int id,int code){
                 bool available=file.at("available").get<bool>();
                 auto name=wide(from(file,"name"));
                 for(auto& c:name) if(c==L'&') c=L'＆';
+                if(available && media::canPreview(name)){
+                    choices.back()["op"]="preview";
+                    AppendMenuW(popup,MF_STRING,choices.size(),(L"预览 · "+name).c_str());
+                    choices.push_back(cmd);
+                }
                 auto text=(available?L"另存 · ":L"仅名称 · ")+name;
                 AppendMenuW(popup,MF_STRING|(available?0:MF_GRAYED),choices.size(),text.c_str());
             }
@@ -1242,17 +1287,22 @@ void action(int id,int code){
         auto chosen=media::menu(win,controls[Versions],popup);
         if(chosen<1 || size_t(chosen)>choices.size()) break;
         auto& cmd=choices[size_t(chosen-1)];
-        if(cmd["op"]=="version") begin(cmd);
+        if(cmd["op"]=="version" || cmd["op"]=="preview") begin(cmd);
         else {
             auto file=chooseAttachment(from(cmd,"name"));
             if(!file.empty()) begin(cmd,file);
         }
         break;
     }
-    case Attach:
-        stopSpeech();media::pick(win,controls[Attach],attachments);mediaLabels();
-        set(Status,attachments.empty()?"未选择附件":"点击附件可移除。每次最多 4 个，共 8 MiB。");
+    case Attach:{
+        stopSpeech();
+        auto selection=media::pick(win,controls[Attach],attachments);
+        mediaLabels();
+        if(selection.preview>=0) begin({{"op","preview"},{"picked",selection.preview}});
+        else if(!selection.paths.empty()) begin({{"op","pick"}},{},std::move(selection.paths));
+        else set(Status,attachments.empty()?"未选择附件":"点击附件可预览或移除。每次最多 4 个，共 8 MiB。");
         break;
+    }
     case ToolsButton:media::toolMenu(win,controls[ToolsButton],enabledTools);mediaLabels();break;
     case Dictate:
         if(speech.listening()){stopSpeech();set(Status,"听写已停止");break;}
@@ -1436,7 +1486,7 @@ void action(int id,int code){
         {
             Json names=Json::array();
             Wide prompt=L"将以下附件发送到 Grok？\n";
-            for(auto& path:attachments){
+            for(auto& path:attachments.names){
                 names.push_back(utf8(path.filename().wstring()));
                 prompt+=L"\n"+path.filename().wstring();
             }
@@ -1652,10 +1702,24 @@ int launch(HINSTANCE instance,int show){
         DeleteFileW(output.c_str());
         saved=saved && exported[0].find("**test answer**")!=Text::npos;
         enabledTools.insert("web_search");
-        attachments.emplace_back(db);
+        auto sample=fs::path(Wide(db)+L".PNG");
+        const char* png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        DWORD length=128;
+        std::vector<BYTE> image(length);
+        if(!CryptStringToBinaryA(png,0,CRYPT_STRING_BASE64,image.data(),&length,nullptr,nullptr)) return 9;
+        image.resize(length);
+        writeBackup(sample,image);
+        begin({{"op","pick"}},{},{sample});
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        DeleteFileW(sample.c_str());
+        begin({{"op","preview"},{"picked",0}});
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && smokePicture && attachments.size()==1 && attachments.bytes.front().size()==length;
+        attachments.clear();
+        attachments.append({db});
         mediaLabels();
         saved=saved && value(Attach)=="附件 (1)" && value(ToolsButton)=="工具已选 1";
-        auto files=media::read(attachments);
+        const auto& files=attachments.bytes;
         saved=saved && files.size()==1 && files.front().rfind("SQLite format 3",0)==0;
         begin({{"op","logout"},{"owner",state.at("owner")}});
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);

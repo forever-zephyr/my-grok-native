@@ -69,9 +69,8 @@ public:
         return text;
     }
 };
-inline std::vector<Text> read(const std::vector<Path>& paths){
+inline std::vector<Text> read(const std::vector<Path>& paths,size_t remaining=MaxAttachments){
     std::vector<Text> files;
-    size_t remaining=MaxAttachments;
     for(auto& path:paths){
         auto n=std::filesystem::file_size(path);
         if(n==0 || n>remaining) throw Error{"附件不能为空，合计最多 8 MiB"};
@@ -89,19 +88,57 @@ inline int menu(HWND parent,HWND button,HMENU popup){
     const int result=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_NONOTIFY,r.left,r.bottom,0,parent,nullptr);
     DestroyMenu(popup);return result;
 }
-inline void pick(HWND parent,HWND button,std::vector<Path>& paths){
-    if(!paths.empty()){
-        auto popup=CreatePopupMenu();
-        AppendMenuW(popup,MF_STRING|(paths.size()==4?MF_GRAYED:0),1,L"继续添加");
-        AppendMenuW(popup,MF_STRING,2,L"清空附件");
-        for(size_t i=0;i<paths.size();++i){
-            auto label=L"移除 · "+paths[i].filename().wstring();
-            AppendMenuW(popup,MF_STRING,10+i,label.c_str());
+// Keep exactly the bytes selected by the user. Never reopen a path on preview or retry.
+struct Batch {
+    std::vector<Path> names;
+    std::vector<Text> bytes;
+    bool empty() const {return bytes.empty();}
+    size_t size() const {return bytes.size();}
+    void clear(){names.clear();bytes.clear();}
+    void remove(size_t i){
+        names.erase(names.begin()+i);
+        bytes.erase(bytes.begin()+i);
+    }
+    void append(const std::vector<Path>& paths){
+        if(paths.size()+size()>4) throw Error{"每次最多四个附件"};
+        size_t left=MaxAttachments;
+        for(const auto& part:bytes) left-=part.size();
+        auto data=read(paths,left);
+        std::vector<Path> added;
+        for(auto& path:paths) added.push_back(path.filename());
+        names.reserve(4);bytes.reserve(4);
+        for(size_t i=0;i<data.size();++i){
+            names.push_back(std::move(added[i]));
+            bytes.push_back(std::move(data[i]));
         }
+    }
+};
+inline bool canPreview(const Path& name){
+    auto ext=name.extension().wstring();
+    return !_wcsicmp(ext.c_str(),L".jpg") || !_wcsicmp(ext.c_str(),L".jpeg") || !_wcsicmp(ext.c_str(),L".png");
+}
+struct Selection {
+    std::vector<Path> paths;
+    int preview=-1;
+};
+inline Selection pick(HWND parent,HWND button,Batch& batch){
+    if(!batch.empty()){
+        auto popup=CreatePopupMenu();
+        AppendMenuW(popup,MF_STRING|(batch.size()==4?MF_GRAYED:0),1,L"继续添加");
+        for(size_t i=0;i<batch.size();++i){
+            auto name=batch.names[i].wstring();
+            for(auto& c:name) if(c==L'&') c=L'＆';
+            AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+            if(canPreview(batch.names[i])) AppendMenuW(popup,MF_STRING,20+i,(L"预览 · "+name).c_str());
+            AppendMenuW(popup,MF_STRING,10+i,(L"移除 · "+name).c_str());
+        }
+        AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(popup,MF_STRING,2,L"清空附件");
         auto choice=menu(parent,button,popup);
-        if(choice==2) paths.clear();
-        if(choice>=10 && size_t(choice-10)<paths.size()) paths.erase(paths.begin()+choice-10);
-        if(choice!=1) return;
+        if(choice>=20 && size_t(choice-20)<batch.size()) return {{},choice-20};
+        if(choice==2) batch.clear();
+        if(choice>=10 && size_t(choice-10)<batch.size()) batch.remove(size_t(choice-10));
+        if(choice!=1) return {};
     }
     wchar_t file[32768]{};
     OPENFILENAMEW dialog{sizeof(dialog)};
@@ -109,14 +146,14 @@ inline void pick(HWND parent,HWND button,std::vector<Path>& paths){
     dialog.lpstrFilter=L"图片、文档与文本\0*.png;*.jpg;*.jpeg;*.webp;*.pdf;*.docx;*.xlsx;*.pptx;*.txt;*.md;*.csv;*.json;*.log;*.xml;*.html;*.yaml;*.yml;*.py;*.cpp;*.h;*.c;*.js;*.ts;*.kt;*.java\0\0";
     dialog.lpstrFile=file;dialog.nMaxFile=32768;
     dialog.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_FILEMUSTEXIST|OFN_ALLOWMULTISELECT|OFN_EXPLORER;
-    if(!GetOpenFileNameW(&dialog)) return;
+    if(!GetOpenFileNameW(&dialog)) return {};
     Path first(file);
     auto ptr=file+wcslen(file)+1;
-    auto next=paths;
+    std::vector<Path> next;
     if(!*ptr) next.push_back(first);
     else while(*ptr){next.emplace_back(first/ptr);ptr+=wcslen(ptr)+1;}
-    if(next.size()>4){MessageBoxW(parent,L"每次最多选择四个附件。",L"My Grok",MB_ICONINFORMATION);return;}
-    paths=std::move(next);
+    if(batch.size()+next.size()>4){MessageBoxW(parent,L"每次最多选择四个附件。",L"My Grok",MB_ICONINFORMATION);return {};}
+    return {std::move(next),-1};
 }
 inline void toolMenu(HWND parent,HWND button,std::set<Text>& enabled){
     static const Text ids[]={"web_search","x_search","code_interpreter"};

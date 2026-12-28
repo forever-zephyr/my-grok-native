@@ -79,6 +79,11 @@ import org.json.JSONObject
             Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text(name,Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
+                if (available && pictureMime(name) != null) {
+                    TextButton({
+                        vm.preview = PictureRequest(name, task = task("attachment", index).put("file", i))
+                    }, enabled = idle) { Text("预览") }
+                }
                 Text(if(available) "另存附件" else "仅名称",style=MaterialTheme.typography.labelLarge)
             }
         }
