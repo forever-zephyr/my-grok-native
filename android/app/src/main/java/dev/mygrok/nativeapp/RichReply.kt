@@ -3,6 +3,8 @@ package dev.mygrok.nativeapp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -95,6 +97,17 @@ import org.json.JSONObject
     val context = LocalContext.current
     val scroll = rememberScrollState()
     var page by rememberSaveable { mutableIntStateOf(0) }
+    val firstRows = remember { BringIntoViewRequester() }
+    var lastPage by remember { mutableIntStateOf(page) }
+    LaunchedEffect(page) {
+        // A shorter last page can leave the table above the chat viewport.
+        // Only move the chat on a page change, never on initial display or restore.
+        if (page != lastPage) {
+            lastPage = page
+            withFrameNanos { }
+            firstRows.bringIntoView()
+        }
+    }
     val widths = remember(rows, body) {
         List(columns) { col ->
             val units = (0..count).maxOf { row ->
@@ -116,8 +129,7 @@ import org.json.JSONObject
                 val extra = ((maxWidth - widths.fold(0.dp) { a, b -> a + b }) / columns).coerceAtLeast(0.dp)
                 SelectionContainer {
                     Column(Modifier.horizontalScroll(scroll)) {
-                        val visible = listOf(0) + (page * 10 + 1..minOf(count, (page + 1) * 10))
-                        for (row in visible) {
+                        @Composable fun TableRow(row: Int) {
                             val background = when {
                                 row == 0 -> colors.secondaryContainer
                                 row % 2 == 1 -> colors.surfaceContainerLow
@@ -139,6 +151,12 @@ import org.json.JSONObject
                                 }
                             }
                         }
+                        val first = page * 10 + 1
+                        Column(Modifier.bringIntoViewRequester(firstRows)) {
+                            TableRow(0)
+                            if (first <= count) TableRow(first)
+                        }
+                        for (row in first + 1..minOf(count, first + 9)) TableRow(row)
                     }
                 }
             }
