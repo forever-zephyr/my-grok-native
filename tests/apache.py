@@ -22,12 +22,15 @@ with tempfile.TemporaryDirectory() as directory:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     config = root / 'httpd.conf'
-    modules = ['mpm_event', 'authz_core', 'authz_host', 'dav', 'dav_fs', 'ssl']
+    modules = ['mpm_event', 'log_config', 'authz_core', 'authz_host', 'dav', 'dav_fs', 'ssl']
+    if not Path('/usr/lib/apache2/modules/mod_log_config.so').exists():
+        modules.remove('log_config')
     config.write_text('\n'.join(f'LoadModule {mod}_module /usr/lib/apache2/modules/mod_{mod}.so' for mod in modules) + f'''
 ServerRoot "{root}"
 ServerName localhost
 PidFile "{root}/httpd.pid"
 ErrorLog "{root}/error.log"
+CustomLog "{root}/requests.log" "%m %>s %{{ETag}}o"
 DefaultRuntimeDir "{root}"
 Listen 127.0.0.1:{port}
 DavLockDB "{root}/dav-lock"
@@ -57,7 +60,8 @@ SSLCertificateKeyFile "{key}"
                 break
             except OSError:
                 time.sleep(.1)
-        command('one', 'web', 'First')
+        first = json.loads(command('one', 'web', 'First'))['owner']
+        chat = json.loads(command('one', 'record', 'private question', 'private answer'))['chat']
         command('one', 'dav', 'sync')
         command('two', 'dav', 'pull')
         command('two', 'web', 'Second')
@@ -65,8 +69,33 @@ SSLCertificateKeyFile "{key}"
         command('one', 'dav', 'sync')
         assert len(json.loads(command('one', 'accounts'))) == 2
         assert 'First' not in (web / 'native.json').read_text()
+        command('two', 'use', first)
+        assert not json.loads(command('two', 'history'))
+        command('one', 'dav', 'history', '--confirm')
+        command('two', 'dav', 'history', '--confirm')
+        imported = json.loads(command('two', 'history'))[0]['id']
+        assert json.loads(command('two', 'show', imported))[0]['a'] == 'private answer'
+        command('one', '--chat', chat, 'record', 'more', 'text')
+        command('one', 'dav', 'history', '--confirm')
+        command('two', 'dav', 'history', '--confirm')
+        assert len(json.loads(command('two', 'show', imported))) == 2
+        command('one', '--chat', chat, 'record', 'branch', 'alpha')
+        command('two', '--chat', imported, 'record', 'branch', 'beta')
+        command('one', 'dav', 'history', '--confirm')
+        command('two', 'dav', 'history', '--confirm')
+        command('one', 'dav', 'history', '--confirm')
+        for db in ('one', 'two'):
+            command(db, 'dav', 'history', '--confirm')
+            chats = json.loads(command(db, 'history'))
+            assert len(chats) == 2
+            assert {json.loads(command(db, 'show', c['id']))[-1]['a'] for c in chats} == {'alpha', 'beta'}
+        history = (web / f'native.json.history-{first}.json').read_text()
+        assert 'private question' not in history and json.loads(history)['format'] == 'my-grok-encrypted'
+        print('Optional history: encrypted append, divergent branches and repeat sync passed')
         print('Apache mod_dav HTTPS: initial create, pull, conditional update and merge passed')
     except Exception:
+        if (root / 'requests.log').exists():
+            print((root / 'requests.log').read_text()[-1200:])
         if (root / 'error.log').exists():
             print((root / 'error.log').read_text()[-2500:])
         raise

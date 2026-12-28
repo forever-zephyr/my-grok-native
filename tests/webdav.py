@@ -118,6 +118,9 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(('127.0.0.1', 0), Server) 
     server.redirect = True
     call('a', 'dav', 'check', fail=True)
     server.redirect = False
+    server.etag = 'W/"unchanged"'
+    call('a', 'web', 'Weak validator')
+    assert 'ETag' in call('a', 'dav', 'push', fail=True)
     server.etag = None
     call('a', 'web', 'Extra')
     assert 'ETag' in call('a', 'dav', 'push', fail=True)

@@ -72,6 +72,7 @@ void help(){
   import 路径           导入配置或完整备份，加密文件使用同一密码
   dav 操作              check 测试、sync 合并、push 本机优先、pull 远端优先、
                         both 保留冲突双方、undo 恢复上次配置
+  dav history --confirm 加密同步当前账号全部文字问答，不含附件和凭据
   WebDAV 环境变量       MYGROK_DAV_URL 为 HTTPS 文件地址，MYGROK_DAV_USER 与
                         MYGROK_DAV_PASSWORD 可选，MYGROK_SYNC_PASSWORD 加密配置
   exec                  从标准输入读取一条共享引擎 JSON 命令
@@ -145,6 +146,11 @@ int execute(int argc,char** argv){
     }else if(cmd=="dav"){
         auto action=next();
         j["op"]="dav";j["action"]=action;
+        if(action=="history"){
+            require(next()=="--confirm","请用 dav history --confirm 确认同步当前账号全部文字问答");
+            if(owner.empty()) j["owner"]=call(R"({"op":"view"})").at("owner");
+            j["confirmed"]=true;
+        }
         if(action!="undo"){
             j["url"]=env("MYGROK_DAV_URL");j["user"]=env("MYGROK_DAV_USER");
             j["auth"]=env("MYGROK_DAV_PASSWORD");

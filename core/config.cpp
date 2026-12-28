@@ -194,7 +194,7 @@ Json syncConfiguration(Db& d,Json j,const std::atomic_bool& cancel,const Vault& 
         j["auth"]=field(data,"auth",1024,true);
         j["password"]=field(data,"password",256);
     }
-    auto result=synchronize(d,j,cancel);
+    auto result=j.value("action","")=="history"?syncDavHistory(d,j,cancel):synchronize(d,j,cancel);
     if(j.contains("remember")){
         try{
             if(j.at("remember").get<bool>()){

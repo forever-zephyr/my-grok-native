@@ -28,7 +28,7 @@ internal fun WebDav(vm: Client, idle: Boolean) {
         confirm = ""
         vm.execute(command("dav", vm.owner, vm.chat).put("url", url.trim()).put("user", user.trim())
             .put("auth", auth).put("password", password).put("remember", keep).put("reuse", reuse)
-            .put("action", action))
+            .put("action", action).put("confirmed", action == "history"))
     }
     Text("WebDAV 配置同步", style = MaterialTheme.typography.headlineSmall)
     Text("同步全部账号设置、代理地址、提示词与收藏。对话、API Key 和登录凭据留在本机。请先在服务器建好目录。")
@@ -62,6 +62,9 @@ internal fun WebDav(vm: Client, idle: Boolean) {
         TextButton({ confirm = "pull" }, enabled = ready) { Text("下载") }
         TextButton({ confirm = "both" }, enabled = ready) { Text("保留两份") }
     }
+    if (vm.owner.isNotEmpty()) FilledTonalButton({ confirm = "history" }, enabled = ready) {
+        Text("单独同步当前账号文字历史")
+    }
     TextButton({ confirm = "undo" }, enabled = idle) { Text("恢复上次本机配置") }
     if (previous.isNotEmpty()) TextButton({ run("forget") }, enabled = idle) { Text("清除已保存的登录设置") }
     TextButton({ vm.panel = "accounts" }, enabled = idle) { Text("返回账号") }
@@ -70,6 +73,7 @@ internal fun WebDav(vm: Client, idle: Boolean) {
         text = { Text(when (confirm) {
             "push" -> "同一账号以本机配置覆盖远端。"
             "pull" -> "同一账号以远端配置覆盖本机，不会删除对话。"
+            "history" -> "加密同步「${vm.current?.optString("name")}」的全部文字问答和标题？不含附件。对话分歧将保留两份，删除不会同步。"
             "both" -> "同一账号有冲突时，将远端配置另存为新账号，需要重新登录。"
             else -> "恢复最近一次导入或同步前的本机配置，保留新增账号。"
         }) },

@@ -200,7 +200,7 @@ Android 打开「对话设置」，Windows 点「导出…」，选择 Markdown 
 
 ## 在 Android 与 Windows 间迁移
 
-Android 打开顶部账号菜单，可导出全部账号或当前账号，在「对话设置」中可以单独导出此对话。Windows 点「导出…」后选择范围。导入始终追加新账号，重名会自动编号，原数据保留。导入失败会回滚。检查代理地址后再填写密钥。
+Android 打开顶部账号菜单，可导出全部账号或当前账号，在「对话设置」中可以单独导出此对话。Windows 点「导出…」后选择范围。完整备份导入会追加新账号，重名会自动编号，原数据保留。导入失败会回滚。检查代理地址后再填写密钥。
 
 - **可选密码保护**。输入两次相同密码导出加密 JSON。建议使用密码管理器生成的长随机密码，密码不可找回。密码为 12 至 256 个 UTF-8 字节，不能换行。两端使用 Mbed TLS 的 PBKDF2-HMAC-SHA256（600,000 次迭代，随机 16 字节盐）和 AES-256-GCM（随机 12 字节 nonce、16 字节认证标签）。解密并验证完整性后才导入。
 - **密码留空时文件为明文**。原生备份包含选中范围内的账号名称、代理地址、模型、文件夹、提示词、历史轮数、收藏、置顶状态、文本对话（包括未选中的候选版本）以及对应的附件名、工具选择、来源和用量。两种格式都排除 API Key 和代理认证。支持读取首版 Native JSON。单个备份最多 16 MiB、256 个账号，密文编码也计入上限。超限时可以分账号、分对话导出。
@@ -223,6 +223,10 @@ Android 打开顶部账号菜单，可导出全部账号或当前账号，在「
 | --- | --- |
 | [core](core) | SQLite 事务、账号和模型绑定、代理、HTTPS、SSE、取消、备份格式 |
 | [android](android) | Compose 界面、JNI、系统密钥服务和文档选择器 |
+| [cli](cli) | Linux 入口、环境变量、交互与文件权限 |
+| [core/config.cpp](core/config.cpp) | 配置快照、三方合并与本机恢复 |
+| [core/webdav.cpp](core/webdav.cpp) | 受限 HTTPS 请求、条件写入 |
+| [core/dav_history.cpp](core/dav_history.cpp) | 独立文字历史同步及分支合并 |
 | [windows](windows) | 原生窗口、工作线程、DPAPI、文件选择器和临时文件替换 |
 | [tests](tests) | 模拟传输、分片 UTF-8、账号隔离、代理变更、中断与导入回滚 |
 | [tools/sources.py](tools/sources.py) | 下载并校验固定版本的 C/C++ 上游源码与许可 |
@@ -243,9 +247,9 @@ Linux 使用 AddressSanitizer 与 UndefinedBehaviorSanitizer 检查共享代码�
 
 ### 如何核对开源依赖
 
-两端下载包都附带 `sbom.cdx.json`，记录应用和依赖版本、哈希、许可与源码地址。Windows 包另附 `windows-imports.txt`，列出可执行文件静态导入的系统 DLL。构建使用固定版本的 [LLVM-MinGW](tools/windows.ps1)，C/C++ 第三方库均从校验过的上游源码编译。
+三端下载包都附带 `sbom.cdx.json`，记录应用和依赖版本、哈希、许可与源码地址。Windows 包另附 `windows-imports.txt`，列出可执行文件静态导入的系统 DLL。构建使用固定版本的 [LLVM-MinGW](tools/windows.ps1)，C/C++ 第三方库均从校验过的上游源码编译。
 
-Android 使用上游发布的 AAR 和 JAR。[运行依赖清单](tools/android-runtime.lock) 锁定直接和传递依赖的版本及 SHA-256。[打包检查](tools/sbom.py) 读取 Maven 许可与对应源码包。对于已经并入主库的 AndroidX 兼容包，还会检查无实现代码并关联同版本主库。检查不等同于从源码复现所有 Maven 二进制，也不涵盖操作系统、系统语音服务或远端模型。
+Android 使用上游发布的 AAR 和 JAR。[运行依赖清单](tools/android-runtime.lock) 锁定直接和传递依赖的版本及 SHA-256。[打包检查](tools/sbom.py) 读取 Maven 许可与对应源码包，并核对 [源码包 SHA-256](tools/android-sources.lock)。Maven Central 限流时尝试 Google 托管的镜像，仍校验同一组哈希。对于已经并入主库的 AndroidX 兼容包，还会检查无实现代码并关联同版本主库。检查不等同于从源码复现所有 Maven 二进制，也不涵盖操作系统、系统语音服务或远端模型。
 
 ### 依赖来源
 
@@ -271,4 +275,10 @@ Android 使用上游发布的 AAR 和 JAR。[运行依赖清单](tools/android-r
 4. 每个账号对比上次共同版本。两端同时修改同一账号时默认停止。选择上传以本机优先，下载以远端优先，或保留两份并重新登录新账号。独有账号不随另一端删除，仍保留在云端的账号会在下次同步时重新导入。变更已登录账号的代理前需本机确认修改或退出。导入的新提示词需要核对后启用。
 5. 上次本机配置可恢复，新增账号与对话仍保留。远端并发修改时本机事务回滚。网络断开或取消时，服务器可能已完成写入，重新同步确认状态。
 
-Linux 通过 MYGROK_DAV_URL、MYGROK_DAV_USER、MYGROK_DAV_PASSWORD 和 MYGROK_SYNC_PASSWORD 配置。私有 CA 可用 CURL_CA_BUNDLE 指向可信根证书文件。不要把密码写进命令历史。使用 `mygrok dav check`、`mygrok dav sync`、`mygrok dav push`、`mygrok dav pull`、`mygrok dav both` 和 `mygrok dav undo`。聊天历史另用完整加密备份迁移。
+Linux 通过 MYGROK_DAV_URL、MYGROK_DAV_USER、MYGROK_DAV_PASSWORD 和 MYGROK_SYNC_PASSWORD 配置。私有 CA 可用 CURL_CA_BUNDLE 指向可信根证书文件。不要把密码写进命令历史。使用 `mygrok dav check`、`mygrok dav sync`、`mygrok dav push`、`mygrok dav pull`、`mygrok dav both` 和 `mygrok dav undo`。完整备份仍可用来迁移附件、候选版本和聊天记录。
+
+### 可选文字历史同步
+
+先在各设备同步账号配置，选中同一个账号。Android 点「单独同步当前账号文字历史」，Windows 点「文字历史」，Linux 用 `mygrok dav history --confirm`。每次都要主动确认。此操作单独加密当前账号的对话标题、模型和当前选中的文字问答，使用配置地址加 `.history-账号ID.json` 的独立文件。文件上限为 16 MiB，最多一万条对话。不会上传原件、凭据、草稿或系统提示词。问答本身可能含敏感内容，请确认所有对话均适合上传。
+
+同步会在相同前缀后追加新问答。两端出现分歧或本机有未发送草稿时会保留分支。不会同步删除，本机删除过的对话可能重新出现。标题和模型随新对话导入，已有对话保留本机标题和模型。跨设备同步不等于从模型服务商直接获取历史。

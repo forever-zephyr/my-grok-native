@@ -35,10 +35,17 @@ def component(name, version, license_id, source, group=None):
     return result
 
 
+SOURCE_HASHES = dict(line.split('\t') for line in Path('tools/android-sources.lock').read_text().splitlines())
+
+
 def download(url, limit):
+    central = 'https://repo.maven.apache.org/maven2/'
+    locations = [url]
+    if url.startswith(central):
+        locations.append(url.replace(central, 'https://maven-central.storage-download.googleapis.com/maven2/'))
     for attempt in range(4):
         try:
-            with request.urlopen(url, timeout=25) as response:
+            with request.urlopen(locations[attempt % len(locations)], timeout=25) as response:
                 data = response.read(limit + 1)
             if len(data) > limit:
                 raise ValueError(f'Response too large: {url}')
@@ -104,6 +111,8 @@ def android_component(line):
         raise ValueError(f'License review required: {group}:{name} {titles}')
     url = base + '-sources.jar'
     data = download(url, 32 * 1024 * 1024)
+    if sha256(data) != SOURCE_HASHES.get(f'{group}:{name}:{version}'):
+        raise ValueError(f'Source archive changed for {group}:{name}:{version}')
     with zipfile.ZipFile(io.BytesIO(data)) as jar:
         has_code = any(i.file_size > 0 and i.filename.endswith(('.kt', '.java')) for i in jar.infolist())
     if not has_code:
@@ -152,7 +161,8 @@ def main():
         components.append(component(item['name'], item['version'], item['license'], ref))
     if binary.suffix == '.apk':
         components += android()
-    app = {'type': 'application', 'name': binary.name, 'version': os.environ['GITHUB_SHA'],
+    app = {'type': 'application', 'name': binary.name, 'version': Path('VERSION').read_text().strip(),
+           'properties': [{'name': 'mygrok:commit', 'value': os.environ['GITHUB_SHA']}],
            'hashes': [{'alg': 'SHA-256', 'content': sha256(binary.read_bytes())}],
            'licenses': [{'license': {'id': 'AGPL-3.0-only'}}],
            'externalReferences': [reference('vcs', 'https://github.com/' + os.environ['GITHUB_REPOSITORY'])]}

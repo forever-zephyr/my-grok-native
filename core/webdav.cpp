@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include <curl/curl.h>
-#include <cctype>
+#include <chrono>
+#include <thread>
 
 namespace native::detail {
 #ifdef __ANDROID__
@@ -38,7 +39,7 @@ bool strong(const Text& s){
         std::all_of(s.begin()+1,s.end()-1,[](unsigned char c){return c>=33 && c!=34 && c<=126;});
 }
 }
-DavResponse davRequest(const Json& j,const std::atomic_bool& cancel,const Text& body,const Text& match){
+static DavResponse transfer(const Json& j,const std::atomic_bool& cancel,const Text& body,const Text& match){
     require(!cancel,"已取消同步");
     auto url=field(j,"url",2048);
     auto user=field(j,"user",256,true),pass=field(j,"auth",1024,true);
@@ -106,5 +107,17 @@ DavResponse davRequest(const Json& j,const std::atomic_bool& cancel,const Text& 
     if(body.empty()?status!=200 && status!=404:status!=200 && status!=201 && status!=204)
         throw Error{"WebDAV 请求失败，HTTP "+std::to_string(status)};
     return std::move(t.reply);
+}
+
+DavResponse davRequest(const Json& j,const std::atomic_bool& cancel,const Text& body,const Text& match){
+    auto reply=transfer(j,cancel,body,match);
+    // Apache can return a weak validator during the first second after a
+    // write. Fetch the entire representation again, never strip the W/ prefix.
+    if(body.empty() && reply.status==200 && reply.etag.rfind("W/",0)==0){
+        for(int tick=0;tick<12 && !cancel;++tick)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        reply=transfer(j,cancel,body,match);
+    }
+    return reply;
 }
 }
