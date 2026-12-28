@@ -5,6 +5,7 @@ extern "C" {
 }
 #include <charconv>
 #include <set>
+#include <string_view>
 
 namespace native {
 namespace {
@@ -31,11 +32,32 @@ Text entity(const Text& name) {
     return name;
 }
 
+// TSV is copied only on request. Keep each cell on one line and discourage
+// spreadsheet formula interpretation without changing displayed or stored text.
+Text clipboardTable(const Json& rows){
+    Text result;
+    for(size_t n=0;n<rows.size();++n){
+        const auto& row=rows[n];
+        if(n) result+="\r\n";
+        for(size_t i=0;i<row.size();++i){
+            if(i) result+='\t';
+            auto text=row[i].get<Text>();
+            for(char& c:text) if(static_cast<unsigned char>(c)<32) c=' ';
+            auto first=text.find_first_not_of(' ');
+            if(first!=Text::npos && std::string_view("=+-@").find(text[first])!=Text::npos) result+='\'';
+            result+=text;
+        }
+    }
+    return result;
+}
+
 struct Renderer {
     Json runs=Json::array(),blocks=Json::array();
     bool collect=false,inBlock=false;
-    size_t total=0;
-    bool newline=true,heading=false,headCell=false;
+    size_t total=0,cells=0,tableCount=0,codeStyles=0;
+    Json table;
+    bool inTable=false;
+    bool newline=true,heading=false;
     int quote=0,em=0,strong=0,strike=0,link=0;
     struct List { bool ordered; unsigned next; };
     std::vector<List> lists;
@@ -44,8 +66,23 @@ struct Renderer {
         if(value.empty()) return;
         total+=value.size();
         if(total>256*1024 || runs.size()>=768) throw Error{"样式过多"};
-        if(!runs.empty() && runs.back()[0]==style) runs.back()[1].get_ref<Text&>()+=value;
-        else runs.push_back(Json::array({style,value}));
+        if(inTable){
+            auto& cell=table["rows"].back().back().get_ref<Text&>();
+            if(cell.size()+value.size()>4096) throw Error{"表格单元格过长"};
+            cell+=value;
+            return;
+        }
+        auto& dest=inBlock?blocks.back()["spans"]:runs;
+        if(inBlock && codeStyles>=512){
+            // Drop decoration only. The complete block is retained for copying.
+            dest.clear();
+            return;
+        }
+        if(!dest.empty() && dest.back()[0]==style) dest.back()[1].get_ref<Text&>()+=value;
+        else {
+            dest.push_back(Json::array({style,value}));
+            if(inBlock) ++codeStyles;
+        }
         newline=value.back()=='\n';
     }
     void br(){if(!newline) put("plain","\n");}
@@ -69,20 +106,33 @@ struct Renderer {
         put("code",text.substr(start));
     }
     void block(MD_BLOCKTYPE type,void* detail,bool entering){
+        if(runs.size()>=768) throw Error{"样式过多"};
         if(!entering){
             switch(type){
             case MD_BLOCK_OL: case MD_BLOCK_UL:lists.pop_back();break;
             case MD_BLOCK_CODE:
-                if(inBlock && blocks.back().at("text")=="") blocks.erase(blocks.size()-1);
-                inBlock=false;
+                if(inBlock){
+                    if(blocks.back().at("text")=="") blocks.erase(blocks.size()-1);
+                    else runs.push_back(Json::array({"block",blocks.size()-1}));
+                    inBlock=false;
+                    newline=true;
+                }
                 break;
             case MD_BLOCK_QUOTE:--quote;break;
             case MD_BLOCK_H:heading=false;break;
-            case MD_BLOCK_TH:headCell=false;break;
+            case MD_BLOCK_TH:case MD_BLOCK_TD:case MD_BLOCK_THEAD:case MD_BLOCK_TBODY:return;
+            case MD_BLOCK_TR:
+                if(table["rows"].back().size()!=table["align"].size()) throw Error{"表格列数不一致"};
+                return;
+            case MD_BLOCK_TABLE:
+                inTable=false;
+                table["tsv"]=clipboardTable(table.at("rows"));
+                runs.push_back(Json::array({"table",std::move(table)}));
+                newline=true;
+                return;
             default:break;
             }
-            if(type==MD_BLOCK_TH || type==MD_BLOCK_TD) put("label","  │  ");
-            else if(type!=MD_BLOCK_DOC) br();
+            if(type!=MD_BLOCK_DOC) br();
             return;
         }
         switch(type){
@@ -102,16 +152,33 @@ struct Renderer {
         }
         case MD_BLOCK_H:heading=true;break;
         case MD_BLOCK_HR:put("label","────────");break;
-        case MD_BLOCK_TH:headCell=true;break;
+        case MD_BLOCK_TABLE:{
+            auto info=static_cast<MD_BLOCK_TABLE_DETAIL*>(detail);
+            if(++tableCount>16 || !info->col_count || info->col_count>16 ||
+               info->head_row_count!=1 || info->body_row_count>=512) throw Error{"表格过大"};
+            table={{"rows",Json::array()},{"align",Json::array()}};
+            inTable=true;
+            break;
+        }
+        case MD_BLOCK_TR:table["rows"].push_back(Json::array());break;
+        case MD_BLOCK_TH:case MD_BLOCK_TD:{
+            if(++cells>512) throw Error{"表格过大"};
+            if(type==MD_BLOCK_TH){
+                auto align=static_cast<MD_BLOCK_TD_DETAIL*>(detail)->align;
+                table["align"].push_back(align==MD_ALIGN_RIGHT?"right":align==MD_ALIGN_CENTER?"center":"left");
+            }
+            table["rows"].back().push_back("");
+            break;
+        }
         case MD_BLOCK_CODE:{
             auto& lang=static_cast<MD_BLOCK_CODE_DETAIL*>(detail)->lang;
             Text label;
             if(lang.size && lang.size<=64){
                 label.assign(lang.text,lang.size);
-                put("label",label+"\n");
             }
             inBlock=collect && blocks.size()<64;
-            if(inBlock) blocks.push_back({{"lang",label},{"text",""}});
+            if(inBlock) blocks.push_back({{"lang",label},{"text",""},{"spans",Json::array()}});
+            else if(!label.empty()) put("label",label+"\n");
             break;
         }
         default:break;
@@ -139,14 +206,15 @@ struct Renderer {
     void text(MD_TEXTTYPE type,Text value){
         if(type==MD_TEXT_CODE){
             if(inBlock) blocks.back()["text"].get_ref<Text&>()+=value;
-            highlight(value);
+            if(inTable || (inBlock && codeStyles>=512)) put("code",value);
+            else highlight(value);
             return;
         }
         if(type==MD_TEXT_BR || type==MD_TEXT_SOFTBR){put("plain","\n");return;}
         if(type==MD_TEXT_ENTITY) value=entity(value);
         if(type==MD_TEXT_NULLCHAR) value="�";
         const char* style=heading?"heading":link?"link":strike?"strike":strong && em?"boldItalic":
-            (strong || headCell)?"bold":em?"italic":quote?"quote":"plain";
+            strong?"bold":em?"italic":quote?"quote":"plain";
         put(style,value);
     }
 };

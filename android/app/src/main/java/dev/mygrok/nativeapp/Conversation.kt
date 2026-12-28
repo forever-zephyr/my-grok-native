@@ -10,45 +10,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
-
-@Composable private fun Response(vm: Client, turn: JSONObject) {
-    val colors = MaterialTheme.colorScheme
-    val body = vm.readingStyle()
-    val text = remember(turn, colors, body) {
-        buildAnnotatedString {
-            val parts = turn.optJSONArray("spans")
-            if (parts == null) append(turn.getString("a"))
-            else for (i in 0 until parts.length()) {
-                val part = parts.getJSONArray(i)
-                val style = when (part.getString(0)) {
-                    "heading" -> SpanStyle(fontSize = body.fontSize * 1.25f, fontWeight = FontWeight.Bold)
-                    "link" -> SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline)
-                    "strike" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                    "italic" -> SpanStyle(fontStyle = FontStyle.Italic)
-                    "boldItalic" -> SpanStyle(fontStyle = FontStyle.Italic, fontWeight = FontWeight.Bold)
-                    "bold" -> SpanStyle(fontWeight = FontWeight.Bold)
-                    "quote", "label" -> SpanStyle(color = colors.primary)
-                    "keyword" -> SpanStyle(color = colors.tertiary, fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold, background = colors.surfaceContainerHigh)
-                    "code" -> SpanStyle(fontFamily = FontFamily.Monospace, background = colors.surfaceContainerHigh)
-                    else -> SpanStyle()
-                }
-                withStyle(style) { append(part.getString(1)) }
-            }
-        }
-    }
-    SelectionContainer { Text(text, style = body) }
-}
 
 @Composable private fun Versions(vm: Client, turn: JSONObject, side: String, save: (JSONObject,String) -> Unit) {
     val version = turn.optJSONObject("versions")?.optJSONObject(side) ?: return

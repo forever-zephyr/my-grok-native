@@ -73,6 +73,15 @@ private fun Client.findTurn(query: String, direction: String = "") {
     }
 }
 
+internal fun Client.copyText(context: android.content.Context, text: String, label: String) {
+    try {
+        checkNotNull(context.getSystemService(ClipboardManager::class.java))
+            .setPrimaryClip(ClipData.newPlainText(label, text))
+        if (android.os.Build.VERSION.SDK_INT < 33)
+            Toast.makeText(context, "已复制$label", Toast.LENGTH_SHORT).show()
+    } catch (_: Exception) { error = "无法访问剪贴板" }
+}
+
 @Composable internal fun TurnActions(vm: Client, turn: JSONObject) {
     val context = LocalContext.current
     val id = turn.getString("id")
@@ -81,14 +90,7 @@ private fun Client.findTurn(query: String, direction: String = "") {
     var deleting by remember(turn) { mutableStateOf(false) }
     var choosing by remember(turn) { mutableStateOf(false) }
     val blocks = remember(turn) { turn.optJSONArray("blocks")?.rows().orEmpty() }
-    fun copy(text: String, label: String) {
-        try {
-            checkNotNull(context.getSystemService(ClipboardManager::class.java))
-                .setPrimaryClip(ClipData.newPlainText(label, text))
-            if (android.os.Build.VERSION.SDK_INT < 33)
-                Toast.makeText(context, "已复制$label", Toast.LENGTH_SHORT).show()
-        } catch (_: Exception) { vm.error = "无法访问剪贴板" }
-    }
+    fun copy(text: String, label: String) = vm.copyText(context, text, label)
     fun quote(side: String) {
         menu = false
         vm.execute(vm.atPage("quote").put("turn", id).put("side", side).put("text", vm.draft).put("fork", vm.fork))

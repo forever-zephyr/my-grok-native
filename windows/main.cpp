@@ -5,7 +5,7 @@
 #include <shlobj.h>
 #include <wincrypt.h>
 #include "engine.hpp"
-#include "conversation.hpp"
+#include "reading.hpp"
 #include "picture.hpp"
 #include <algorithm>
 #include <filesystem>
@@ -49,12 +49,7 @@ Text pending, selectedVersionTurn;
 Json completed;
 int dpi=96;
 int px(int n){return MulDiv(n,dpi,96);}
-Wide wide(const Text& value){
-    int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,value.data(),int(value.size()),nullptr,0);
-    Wide out(n,0);
-    if(n) MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,value.data(),int(value.size()),out.data(),n);
-    return out;
-}
+using conversation::wide;
 Wide previewText(const Text& text,size_t limit){
     auto end=std::min(text.size(),limit*4);
     while(end<text.size() && (static_cast<unsigned char>(text[end])&0xc0)==0x80) --end;
@@ -432,7 +427,28 @@ void render(){
         };
         heading("q","我");append(from(t,"q")+"\r\n\r\n");heading("a","Grok");
         if(t.contains("spans")){
-            for(auto& run:t.at("spans")) append(run[1].get<Text>(),run[0].get<Text>());
+            int number=0;
+            for(const auto& run:t.at("spans")){
+                if(run[0]=="table"){
+                    auto& rows=run[1].at("rows");
+                    append("表格 "+std::to_string(++number)+" · 在「更多」中查看或复制\n","label");
+                    for(size_t row=0;row<rows.size();++row){
+                        Text line;
+                        for(size_t col=0;col<rows[row].size();++col){
+                            if(col) line+="  │  ";
+                            line+=rows[row][col].get_ref<const Text&>();
+                        }
+                        append(line+"\n",row==0?"bold":"plain");
+                    }
+                }else if(run[0]=="block"){
+                    auto index=run[1].get<size_t>();
+                    auto& block=t.at("blocks")[index];
+                    auto lang=from(block,"lang");
+                    append("代码 "+std::to_string(index+1)+(lang.empty()?"":" · "+lang)+"\n","label");
+                    if(block.at("spans").empty()) append(from(block,"text"),"code");
+                    else for(const auto& part:block.at("spans")) append(part[1].get<Text>(),part[0].get<Text>());
+                }else append(run[1].get<Text>(),run[0].get<Text>());
+            }
         }else append(from(t,"a"));
         if(t.contains("info")){
             const auto& info=t["info"];
@@ -1058,6 +1074,15 @@ void turnMenu(){
     auto marks=from(turn,"marks");
     AppendMenuW(popup,MF_STRING,5,marks.find('a')==Text::npos?L"收藏回复":L"取消收藏回复");
     AppendMenuW(popup,MF_STRING,6,marks.find('q')==Text::npos?L"收藏提问":L"取消收藏提问");
+    std::vector<const Json*> tables;
+    if(turn.contains("spans")) for(const auto& run:turn.at("spans")){
+        if(run[0]!="table") continue;
+        auto& table=run[1];
+        auto label=L"查看表格 "+std::to_wstring(tables.size()+1)+L" · "+
+            std::to_wstring(table.at("rows").size()-1)+L" 行 × "+std::to_wstring(table.at("align").size())+L" 列…";
+        AppendMenuW(popup,MF_STRING,200+tables.size(),label.c_str());
+        tables.push_back(&table);
+    }
     if(turn.contains("blocks")){
         AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
         size_t i=0;
@@ -1066,6 +1091,7 @@ void turnMenu(){
             auto sample=previewText(block.at("text").get_ref<const Text&>(),36);
             auto label=L"复制代码 "+std::to_wstring(i+1)+L" · "+(lang.empty()?Wide(L"代码块"):lang)+L"   "+sample;
             for(auto& ch:label) if(ch<32 || ch==L'&') ch=L' ';
+            AppendMenuW(popup,MF_STRING,100+i,(L"阅读代码 "+std::to_wstring(i+1)+L"…").c_str());
             AppendMenuW(popup,MF_STRING,10+i,label.c_str());
             ++i;
         }
@@ -1075,7 +1101,13 @@ void turnMenu(){
     int choice=0;
     if(smoke){DestroyMenu(popup);choice=1;}
     else choice=media::menu(win,controls[MoreTurn],popup);
-    if(choice==1 || choice==2){
+    if(choice>=200 && size_t(choice-200)<tables.size()){
+        if(!conversation::Reader{*tables[size_t(choice-200)],appearance,true,false}.open(win))
+            set(Status,"无法打开表格窗口");
+    }else if(choice>=100 && turn.contains("blocks") && size_t(choice-100)<turn.at("blocks").size()){
+        if(!conversation::Reader{turn.at("blocks")[size_t(choice-100)],appearance,false,false}.open(win))
+            set(Status,"无法打开代码窗口");
+    }else if(choice==1 || choice==2){
         auto cmd=pageCommand("quote");
         cmd["turn"]=turn.at("id");cmd["side"]=choice==1?"a":"q";
         cmd["text"]=value(Draft);cmd["fork"]=anchor;cmd["crlf"]=true;
@@ -1695,6 +1727,11 @@ int launch(HINSTANCE instance,int show){
         begin({{"op","view"},{"owner",state.at("owner")},{"chat",thread}});
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && anchor.empty() && value(Draft)=="原草稿 😃";
+        Json code;
+        auto parts=richText("|项目|数量|\n|---|---:|\n|茶|2|\n\n~~~cpp\nint n = 2;\n~~~",&code);
+        if(parts.size()!=2 || parts[0][0]!="table" || code.size()!=1) return 10;
+        saved=saved && conversation::Reader{parts[0][1],appearance,true,true}.open(win);
+        saved=saved && conversation::Reader{code[0],appearance,false,true}.open(win);
         auto output=fs::path(Wide(db)+L".md");
         begin({{"op","transcript"},{"owner",state.at("owner")},{"chat",state.at("chat")}},output);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);

@@ -17,6 +17,26 @@ int main(){
     CHECK(blocks[0]["text"]=="  int a = 1;\n\n  // 你好\n" && blocks[1]["text"]=="print('ok')\n");
     richText("no blocks `x`",&blocks);
     CHECK(blocks.empty());
+    const Text mixed="开头\n\n|名称|数量|备注|\n|:---|---:|:---:|\n"
+        "|**茶**|2|A &amp; B|\n|咖啡||=1+1|\n\n~~~cpp\n  int n = 2;\n~~~\n\n结尾";
+    const auto parts=richText(mixed,&blocks);
+    CHECK(parts.size()==4 && parts[1][0]=="table" && parts[2][0]=="block" && parts[2][1]==0);
+    const auto& table=parts[1][1];
+    CHECK(table.at("align")==Json::array({"left","right","center"}));
+    CHECK(table.at("rows")[1][0]=="茶" && table.at("rows")[2][1]=="" && table.at("rows")[2][2]=="=1+1");
+    CHECK(table.at("tsv")=="名称\t数量\t备注\r\n茶\t2\tA & B\r\n咖啡\t\t'=1+1");
+    CHECK(blocks.size()==1 && blocks[0].at("spans").dump().find("keyword")!=Text::npos);
+    Text joined;
+    for(const auto& part:blocks[0].at("spans")) joined+=part[1].get<Text>();
+    CHECK(joined==blocks[0]["text"] && joined=="  int n = 2;\n");
+    Text dense;
+    for(int i=0;i<900;++i) dense+="int x;\n";
+    CHECK(!richText("~~~cpp\n"+dense+"~~~",&blocks).empty());
+    CHECK(blocks.size()==1 && blocks[0]["spans"].empty() && blocks[0]["text"]==dense);
+    Text large="~~~\nfirst\n~~~\n\n|a|b|\n|---|---|\n";
+    for(int i=0;i<256;++i) large+="|x|y|\n";
+    CHECK(richText(large,&blocks).empty() && blocks.empty());
+    CHECK(richText("|a|b|\n|---|---|\n|"+Text(4097,'z')+"|b|").empty());
     Json turns=Json::array();
     turns.push_back({{"q","早期 Needle 问题"},{"a","早期回答"}});
     for(int i=0;i<55;++i) turns.push_back({{"q",std::to_string(i)},{"a","plain"}});

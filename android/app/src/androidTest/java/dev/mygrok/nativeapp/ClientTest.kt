@@ -181,6 +181,10 @@ class ClientTest {
         val imported = b.invoke(path, ("LOCKED\ntemporary-test-fixture\n" + contents).encodeToByteArray())!!
         Assert.assertEquals(4, JSONObject(imported.decodeToString()).getJSONArray("accounts").length())
         val chat = JSONObject("""{"title":"Notes","model":"model-new","turns":[{"q":"question","a":"**answer**","versions":{"a":{"selected":1,"items":[{"text":"Older reply"},{}]}}}]}""")
+        val older = "Older reply\n\n|Item|Count|\n|---|---:|\n" +
+            (1..11).joinToString("\n") { "|Tea $it|$it|" } + "\n\n~~~cpp\n  int n = 2;\n~~~"
+        chat.getJSONArray("turns").getJSONObject(0).getJSONObject("versions")
+            .getJSONObject("a").getJSONArray("items").getJSONObject(0).put("text", older)
         profile.getJSONArray("chats").put(chat)
         val withChat = JSONObject(b.invoke(path, ("IMPORT\n" + file).encodeToByteArray())!!.decodeToString())
         val pin = command("pin",withChat.getString("owner"),withChat.getJSONArray("chats").getJSONObject(0).getString("id"))
@@ -214,7 +218,20 @@ class ClientTest {
         ui.onNodeWithText("下一版").assertIsNotEnabled()
         ui.onNodeWithText("上一版").performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("Older reply").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("下一版").performClick()
+        ui.onNodeWithText("复制表格").performScrollTo().assertIsEnabled()
+        ui.onNodeWithText("Tea 1").assertExists()
+        ui.onNodeWithText("下一页").performScrollTo().performClick()
+        ui.onNodeWithText("Tea 11").assertExists()
+        ui.onNodeWithText("Count").assertExists()
+        ui.onNodeWithText("自动换行").performScrollTo().performClick()
+        ui.onNodeWithText("横向滚动").assertExists()
+        ui.onNodeWithText("复制整块").performScrollTo().performClick()
+        ui.runOnIdle {
+            val clip = ui.activity.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
+            Assert.assertEquals("  int n = 2;\n", clip?.getItemAt(0)?.text?.toString())
+            Assert.assertEquals(older, client.state.getJSONArray("turns").getJSONObject(0).getString("a"))
+        }
+        ui.onNodeWithText("下一版").performScrollTo().performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("回复 · 2 / 2").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("历史").performClick()
         ui.onNodeWithText("批量整理").performClick()
