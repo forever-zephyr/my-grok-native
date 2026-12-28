@@ -33,7 +33,7 @@ HFONT font;
 Json state={{"accounts",Json::array()},{"chats",Json::array()},{"turns",Json::array()},
             {"owner",""},{"chat",""},{"page",0},{"more",false}};
 Text path,editing,operation,anchor,beforeEdit,manualAnswer;
-Json catalog=Json::array();
+Json catalog=Json::array(),modelNames=Json::object();
 bool refreshing=false;
 bool settings=false,busy=false,closing=false,smoke=false;
 std::thread worker;
@@ -47,6 +47,7 @@ std::set<Text> enabledTools;
 void stopSpeech();
 const Json& current();
 bool isWeb(){return current().value("web",false);}
+bool isGPT(){return current().value("chatgpt",false);}
 bool isLocal(){return current().value("local",false);}
 Text pending, selectedVersionTurn;
 Json completed;
@@ -355,6 +356,14 @@ void layout(){
             place(Dictate,x,h-231,83,32);place(ReadAloud,x+89,h-231,83,32);
             place(TurnList,x,h-189,right-146,250);
         }
+        if(isGPT()){
+            for(int id:{Attach,ToolsButton}) ShowWindow(controls[id],SW_HIDE);
+            place(Dictate,x,h-231,83,32);place(ReadAloud,x+89,h-231,83,32);
+            place(Versions,x+178,h-231,100,32);
+        }
+        if(busy && operation=="loginGPT"){
+            set(Send,"取消登录");EnableWindow(controls[Send],TRUE);
+        }
         if(isLocal()){
             for(int id:{Attach,ToolsButton,UsageButton}) ShowWindow(controls[id],SW_HIDE);
             place(Accounts,14,16,248,320);
@@ -371,6 +380,13 @@ const Json& current(){
 bool starred(const Text& model) {
     return state.contains("favorites") && std::find(state["favorites"].begin(),state["favorites"].end(),model)!=state["favorites"].end();
 }
+Text modelLabel(const Text& id){
+    return modelNames.contains(id)?from(modelNames,id.c_str())+" · "+id:id;
+}
+Text modelSlug(const Text& label){
+    for(const auto& id:catalog) if(modelLabel(id.get<Text>())==label) return id.get<Text>();
+    return label;
+}
 void populateModels(const Text& model,bool filtering=false){
     if(refreshing) return;
     refreshing=true;
@@ -380,16 +396,18 @@ void populateModels(const Text& model,bool filtering=false){
         return s;
     };
     auto add=[&](const Text& id){
-        if(filtering && lower(id).find(lower(model))==Text::npos) return;
-        auto text=wide(id);
+        if(filtering && lower(modelLabel(id)).find(lower(model))==Text::npos) return;
+        auto text=wide(modelLabel(id));
         if(msg(ActiveModel,CB_FINDSTRINGEXACT,-1,(LPARAM)text.c_str())==CB_ERR)
             msg(ActiveModel,CB_ADDSTRING,0,(LPARAM)text.c_str());
     };
-    if(state.contains("favorites")) for(auto& id:state["favorites"]) add(id.get<Text>());
-    add(from(current(),"model"));
-    if(!filtering) add(model);
+    if(!isGPT()){
+        if(state.contains("favorites")) for(auto& id:state["favorites"]) add(id.get<Text>());
+        add(from(current(),"model"));
+        if(!filtering) add(model);
+    }
     for(auto& id:catalog) add(id.get<Text>());
-    set(ActiveModel,model);
+    set(ActiveModel,filtering?model:modelLabel(model));
     set(Favorite,starred(model)?"取消收藏":"收藏");
     refreshing=false;
 }
@@ -397,7 +415,7 @@ Wide accountLabel(const Json& p){
     if(p.value("web",false)) return wide(from(p,"name")+" · 官网 · 手动记录"+
                 (p.value("hasDraft",false)?" · 新对话有草稿":""));
     return wide(from(p,"name")+" · "+from(p,"route")+" · "+from(p,"model")+
-                (p.value("ready",false)?"":" · 待填密钥")+(p.value("hasDraft",false)?" · 新对话有草稿":""));
+                (p.value("ready",false)?"":p.value("chatgpt",false)?(p.value("signedIn",false)?" · 待授权":" · 待登录"):" · 待填密钥")+(p.value("hasDraft",false)?" · 新对话有草稿":""));
 }
 void render(){
     msg(Accounts,CB_RESETCONTENT);msg(History,LB_RESETCONTENT);
@@ -427,7 +445,7 @@ void render(){
     auto& p=current();
     Text model=from(state,"model");
     if(model.empty()) model=from(p,"model");
-    set(Header,p.empty()?"My Grok":from(p,"route"));
+    set(Header,p.empty()?"My Grok":isGPT()?"GPT 套餐":from(p,"route"));
     if(p.empty()) set(WebOpen,"官网模式 · 无需 API Key");
     set(ChatSettings,state.contains("context") && state.at("context").value("review",false)?"提示词待确认":
                      (from(state,"chat").empty()?"默认设置":"上下文设置"));
@@ -439,9 +457,10 @@ void render(){
     populateModels(model);
     msg(TurnList,CB_RESETCONTENT);
     msg(Log,WM_SETREDRAW,FALSE);
-    if(p.empty()) append("欢迎使用 My Grok\n\n点击上方的官网模式，在浏览器登录并手动记录问答。也可点「添加」绑定单独计费的 API Key，或导入已有备份。");
+    if(p.empty()) append("欢迎使用 My Grok\n\n点击上方的官网模式，在浏览器登录并手动记录问答。也可点「添加」登录 ChatGPT、绑定单独计费的 Grok API Key，或导入已有备份。");
     else if(isWeb() && state.at("turns").empty()) append("在下方写好提问，点击上方「复制提问并打开官网」。在 Grok 中粘贴并发送，再回来点「记回复」。\n\n也可直接录入已有问答。内容明文保存在本机，官网账号和网络由浏览器管理。");
     else if(state.at("turns").empty() && !from(state,"chat").empty()) append("此对话暂无消息，可以继续提问。");
+    else if(isGPT() && state.at("turns").empty()) append(p.value("ready",false)?"使用 ChatGPT 套餐 · 仅文字。刷新可用模型后选择并点击切换。":"点击编辑，用系统浏览器登录 ChatGPT 并授权使用套餐。");
     else if(state.at("turns").empty()) append(p.value("ready",false)?"新对话将绑定当前账号和模型。":"请编辑账号，核对代理并填写 API Key。");
     int index=0,focusRow=-1;
     CHARRANGE focus{};
@@ -476,7 +495,7 @@ void render(){
             }
             append(label+"\r\n","label");
         };
-        heading("q","我");append(from(t,"q")+"\r\n\r\n");heading("a",isWeb()?"回复 · 手动记录":isLocal()?"本机模型":"Grok");
+        heading("q","我");append(from(t,"q")+"\r\n\r\n");heading("a",isWeb()?"回复 · 手动记录":isLocal()?"本机模型":isGPT()?"ChatGPT":"Grok");
         if(t.contains("spans")){
             int number=0;
             for(const auto& run:t.at("spans")){
@@ -589,12 +608,12 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
         set(Send,"停止");
         if(state.at("turns").empty()){set(Log,"");appearance.prepare(controls[Log]);}
         following=true;
-        append("我\r\n"+from(cmd,"text")+(isLocal()?"\r\n\r\n本机模型\r\n":"\r\n\r\nGrok\r\n"));
+        append("我\r\n"+from(cmd,"text")+(isGPT()?"\r\n\r\nChatGPT\r\n":isLocal()?"\r\n\r\n本机模型\r\n":"\r\n\r\nGrok\r\n"));
         followStream(state.value("follow",true));
     }
     if(operation=="models") set(ModelList,"停止");
     if(operation=="probe"){clearPreviewModels();set(Fetch,"停止测试");}
-    set(Status,"正在处理…");layout();
+    set(Status,operation=="loginGPT"?"请在浏览器完成 ChatGPT 授权后返回，五分钟内有效":"正在处理…");layout();
     SetTimer(win,1,65,nullptr);
     worker=std::thread([cmd=std::move(cmd),file,draft=std::move(draft),prior=std::move(draftWrite),paths=std::move(paths)]() mutable {
         try{
@@ -654,7 +673,10 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
                     throw Error{"测试参数不匹配"};
                 sink(R"({"data":[{"id":"fixture"}]})");
             };
-            completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop,transport,operation=="send"?attachments.bytes:empty);
+            completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop,transport,operation=="send"?attachments.bytes:empty,[](const Text& url){
+                if(smoke || reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",wide(url).c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
+                    throw Error{"无法打开系统浏览器"};
+            });
             if(operation=="attachment" && completed.contains("bytes"))
                 writeBackup(file,completed.at("bytes").get_binary());
             if(operation=="transcript" && completed.contains("markdown"))
@@ -737,8 +759,10 @@ void finish(){
         set(Status,from(completed,"route")+" · 模型列表可访问 · "+completed.at("elapsedMs").dump()+
                    " ms · "+std::to_string(ids.size())+" 个模型 · 表单未保存");
     }else if(operation=="models"){
+        auto selected=modelSlug(value(ActiveModel));
         catalog=completed.at("models");
-        populateModels(value(ActiveModel));
+        modelNames=completed.value("names",Json::object());
+        populateModels(selected);
         set(Status,"已加载可用模型，可输入关键词筛选");
     }else if(operation=="quote"){
         restoreDraft(completed.at("draft"));
@@ -748,7 +772,7 @@ void finish(){
     else if(operation=="transcript") set(Status,"已保存 Markdown 明文对话");
     else{
         bool accountChanged=operation=="logout" || completed.at("owner")!=state.at("owner");
-        if(accountChanged || operation=="save") catalog=Json::array();
+        if(accountChanged || operation=="save" || operation=="loginGPT"){catalog=Json::array();modelNames=Json::object();}
         if(operation=="send" || operation=="record" || accountChanged || completed.at("chat")!=state.at("chat")){
             manualAnswer.clear();
             attachments.clear();enabledTools.clear();mediaLabels();
@@ -756,6 +780,7 @@ void finish(){
         }
         state=std::move(completed);settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();
         set(Status,operation=="import"?"已追加导入。API 账号请核对代理并补填密钥":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   普通发送继续最新对话");
+        if(isGPT()) set(Status,current().value("ready",false)?"使用 ChatGPT 套餐 · 仅文字 · Ctrl + U 管理用量":"请编辑账号，登录并授权使用 ChatGPT 套餐");
         if(isLocal()) set(Status,"本机模型 · 仅文字 · 127.0.0.1:8080 · 请确认端口由可信服务使用");
         if(isWeb()) set(Status,"官网模式 · Ctrl + Enter 记录回复 · Ctrl + N 新对话 · 仅本机保存");
         if(operation=="find") set(Status,"F3 查找更早结果   ·   Shift + F3 查找较新结果   ·   Ctrl + F 重新查找");
@@ -1115,6 +1140,7 @@ INT_PTR CALLBACK usageDialog(HWND dialog,UINT m,WPARAM wp,LPARAM lp){
         SetDlgItemTextW(dialog,774,text.c_str());
         EnableWindow(GetDlgItem(dialog,775),page>0);
         EnableWindow(GetDlgItem(dialog,776),report.at("more").get<bool>());
+        ShowWindow(GetDlgItem(dialog,778),isGPT()?SW_SHOW:SW_HIDE);
         EnableWindow(GetDlgItem(dialog,777),summary.at("replies")!=0);
         if(smoke){
             wchar_t buffer[512]{};
@@ -1130,6 +1156,11 @@ INT_PTR CALLBACK usageDialog(HWND dialog,UINT m,WPARAM wp,LPARAM lp){
         if(HIWORD(wp)!=CBN_SELENDOK) return FALSE;
         auto selected=SendDlgItemMessageW(dialog,id,CB_GETCURSEL,0,0);
         if(selected>=0 && selected<(id==771?4:2)) EndDialog(dialog,(id==771?800:810)+selected);
+        return TRUE;
+    }
+    if(id==778 && isGPT() && !smoke){
+        if(reinterpret_cast<INT_PTR>(ShellExecuteW(dialog,L"open",L"https://chatgpt.com/settings/usage",nullptr,nullptr,SW_SHOWNORMAL))<=32)
+            MessageBoxW(dialog,L"无法打开系统浏览器",L"ChatGPT",MB_ICONWARNING);
         return TRUE;
     }
     if(id==777 && MessageBoxW(dialog,L"永久清空此账号全部时段的本机统计？对话、单条回复的用量和官方账单不受影响。",
@@ -1383,6 +1414,57 @@ INT_PTR CALLBACK preferencesDialog(HWND dialog,UINT m,WPARAM wp,LPARAM lp){
     return TRUE;
 }
 
+INT_PTR CALLBACK gptDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_INITDIALOG){
+        SetWindowLongPtrW(h,DWLP_USER,lp);
+        auto& cmd=*reinterpret_cast<Json*>(lp);
+        SendDlgItemMessageW(h,861,EM_SETLIMITTEXT,96,0);
+        SendDlgItemMessageW(h,862,EM_SETLIMITTEXT,320,0);
+        SendDlgItemMessageW(h,863,EM_SETLIMITTEXT,512,0);
+        SetDlgItemTextW(h,861,wide(from(cmd,"name")).c_str());
+        SetDlgItemTextW(h,862,wide(from(cmd,"proxy")).c_str());
+        bool existing=!from(cmd,"owner").empty();
+        ShowWindow(GetDlgItem(h,865),existing?SW_SHOW:SW_HIDE);
+        for(int id:{864,866}) ShowWindow(GetDlgItem(h,id),existing && current().value("signedIn",false)?SW_SHOW:SW_HIDE);
+        if(smoke) PostMessageW(h,WM_COMMAND,IDCANCEL,0);
+        return TRUE;
+    }
+    if(m!=WM_COMMAND) return FALSE;
+    int id=LOWORD(wp);
+    if(id==IDCANCEL){EndDialog(h,id);return TRUE;}
+    if(id==866){
+        EnableWindow(GetDlgItem(h,863),IsDlgButtonChecked(h,866)!=BST_CHECKED);
+        SetDlgItemTextW(h,863,L"");
+        return TRUE;
+    }
+    if(id==864 || id==865){
+        if(MessageBoxW(h,id==864?L"撤销此授权并退出？本地对话将保留。":L"退出并永久删除该账号及全部本地对话？",
+                       L"ChatGPT",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES) EndDialog(h,id);
+        return TRUE;
+    }
+    if(id!=IDOK) return FALSE;
+    wchar_t name[97]{},proxy[321]{},auth[513]{};
+    GetDlgItemTextW(h,861,name,97);GetDlgItemTextW(h,862,proxy,321);GetDlgItemTextW(h,863,auth,513);
+    auto& cmd=*reinterpret_cast<Json*>(GetWindowLongPtrW(h,DWLP_USER));
+    cmd["name"]=utf8(name);cmd["proxy"]=utf8(proxy);cmd["auth"]=utf8(auth);
+    SecureZeroMemory(auth,sizeof(auth));
+    cmd["clearAuth"]=IsDlgButtonChecked(h,866)==BST_CHECKED;
+    EndDialog(h,IDOK);
+    return TRUE;
+}
+bool editGPT(bool existing){
+    stopSpeech();
+    Text name="ChatGPT";
+    for(int i=2;std::any_of(state["accounts"].begin(),state["accounts"].end(),
+        [&](const Json& p){return from(p,"name")==name;});++i) name="ChatGPT "+std::to_string(i);
+    Json cmd={{"op","loginGPT"},{"owner",existing?from(state,"owner"):""},{"consent",true},
+              {"chat",existing?from(state,"chat"):""},{"name",existing?from(current(),"name"):name},
+              {"proxy",existing?from(current(),"proxy"):""}};
+    auto choice=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(860),win,gptDialog,(LPARAM)&cmd);
+    if(existing && (choice==864 || choice==865)) begin({{"op",choice==864?"logout":"deleteAccount"},{"owner",from(state,"owner")}});
+    if(choice==IDOK && (existing || confirmSwitch(from(cmd,"name")))) begin(std::move(cmd));
+    return choice==IDCANCEL;
+}
 INT_PTR CALLBACK localDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_INITDIALOG){
         SetWindowLongPtrW(h,DWLP_USER,lp);
@@ -1496,7 +1578,7 @@ INT_PTR CALLBACK answerDialog(HWND h,UINT m,WPARAM wp,LPARAM){
 void action(int id,int code){
     if(busy){
         if(id==Follow && operation=="send"){followStream(!following);return;}
-        if((id==Send && operation=="send") || (id==Fetch && operation=="probe") || (id==ModelList && operation=="models")){stop=true;set(Status,"正在停止…");}
+        if((id==Send && (operation=="send" || operation=="loginGPT")) || (id==Fetch && operation=="probe") || (id==ModelList && operation=="models")){stop=true;set(Status,"正在停止…");}
         return;
     }
     auto owner=from(state,"owner"),chat=from(state,"chat");
@@ -1626,13 +1708,13 @@ void action(int id,int code){
                 Wide label(size_t(msg(ActiveModel,CB_GETLBTEXTLEN,item))+1,0);
                 msg(ActiveModel,CB_GETLBTEXT,item,(LPARAM)label.data());
                 label.resize(wcslen(label.c_str()));
-                set(Favorite,starred(utf8(label))?"取消收藏":"收藏");
+                set(Favorite,starred(modelSlug(utf8(label)))?"取消收藏":"收藏");
             }
         }
         break;
-    case SwitchModel:begin({{"op","switchModel"},{"owner",owner},{"chat",chat},{"model",value(ActiveModel)}});break;
-    case Favorite:begin({{"op","favorite"},{"owner",owner},{"chat",chat},{"model",value(ActiveModel)},
-                         {"enabled",!starred(value(ActiveModel))}});break;
+    case SwitchModel:begin({{"op","switchModel"},{"owner",owner},{"chat",chat},{"model",modelSlug(value(ActiveModel))}});break;
+    case Favorite:begin({{"op","favorite"},{"owner",owner},{"chat",chat},{"model",modelSlug(value(ActiveModel))},
+                         {"enabled",!starred(modelSlug(value(ActiveModel)))}});break;
     case CopyTurn:case EditTurn:case Regenerate:{
         auto index=msg(TurnList,CB_GETCURSEL);
         if(index<0 || size_t(index)>=state["turns"].size()) break;
@@ -1641,7 +1723,7 @@ void action(int id,int code){
             set(Status,conversation::copy(win,wide(from(turn,"a")))?"已复制原始回复":"无法访问剪贴板");
             break;
         }
-        if(!current().value("ready",false)){set(Status,"请先为当前账号填写密钥");break;}
+        if(!current().value("ready",false)){set(Status,isGPT()?"请编辑账号登录 ChatGPT":"请先为当前账号填写密钥");break;}
         if(anchor.empty()) beforeEdit=value(Draft);
         anchor=from(turn,"id");
         set(Draft,from(turn,"q"));draftChanged();set(Send,"发分支");layout();SetFocus(controls[Draft]);
@@ -1658,6 +1740,7 @@ void action(int id,int code){
         HMENU popup=CreatePopupMenu();
         AppendMenuW(popup,MF_STRING,1,L"添加 API 账号…");
         AppendMenuW(popup,MF_STRING,2,L"官网模式 · 无需 API Key…");
+        AppendMenuW(popup,MF_STRING,4,L"Continue with ChatGPT…");
         AppendMenuW(popup,MF_STRING,3,L"本机模型 · llama.cpp…");
         RECT r{};GetWindowRect(controls[Add],&r);
         auto choice=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_NONOTIFY,r.left,r.bottom,0,win,nullptr);
@@ -1665,6 +1748,7 @@ void action(int id,int code){
         if(choice==1) editor(false);
         if(choice==2) editWeb(false);
         if(choice==3) editLocal(false);
+        if(choice==4) editGPT(false);
         break;
     }
     case WebOpen:{
@@ -1682,7 +1766,7 @@ void action(int id,int code){
         else set(Status,question.empty()?"已打开官网":"提问已复制，请在官网粘贴并发送。");
         break;
     }
-    case Edit:if(isWeb()) editWeb(true);else if(isLocal()) editLocal(true);else editor(true);break;
+    case Edit:if(isGPT()) editGPT(true);else if(isWeb()) editWeb(true);else if(isLocal()) editLocal(true);else editor(true);break;
     case Back:settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();set(Status,"");break;
     case Fetch:case Save:{
         if(value(Key).empty() && (editing.empty() || !current().value("ready",false))){set(Status,"请填写 API Key");return;}
@@ -1824,7 +1908,7 @@ void action(int id,int code){
                 begin({{"op","record"},{"owner",owner},{"chat",chat},{"text",q},{"answer",manualAnswer}});
             break;
         }
-        if(!current().value("ready",false)){editor(!owner.empty());break;}
+        if(!current().value("ready",false)){if(isGPT()) editGPT(true);else editor(!owner.empty());break;}
         if(attachments.empty() && value(Draft).find_first_not_of(" \r\n\t")==Text::npos){SetFocus(controls[Draft]);break;}
         {
             Json names=Json::array();
@@ -2154,6 +2238,7 @@ int launch(HINSTANCE instance,int show){
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && isLocal() && from(current(),"model")=="local" && value(Header)=="本机" &&
               from(state,"webLink").empty() && value(Send)=="发送";
+        saved=saved && editGPT(false) && isLocal();
         auto data=run(path,R"({"op":"export"})",protect,{},stop);
         DeleteFileW(db);
         DestroyWindow(win);DeleteObject(font);
@@ -2163,6 +2248,12 @@ int launch(HINSTANCE instance,int show){
     if(FAILED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA|CSIDL_FLAG_CREATE,nullptr,0,base))) return 4;
     fs::path folder=fs::path(base)/L"MyGrokNative";
     fs::create_directories(folder);
+    // Only one worker can rotate a refresh token in this Windows user profile.
+    HANDLE instanceLock=CreateFileW((folder/L"client.lock").c_str(),GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(instanceLock==INVALID_HANDLE_VALUE){
+        MessageBoxW(nullptr,L"无法锁定数据目录，请检查是否已打开应用。",L"My Grok",MB_ICONINFORMATION);
+        return 4;
+    }
     path=utf8((folder/L"chat.db").wstring());
     ShowWindow(win,show);begin({{"op","view"}});
     MSG m;
@@ -2188,6 +2279,7 @@ int launch(HINSTANCE instance,int show){
         if(!IsDialogMessageW(win,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
     }
     if(worker.joinable()){stop=true;worker.join();}
+    CloseHandle(instanceLock);
     DeleteObject(font);
     return 0;
 }

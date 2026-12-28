@@ -13,6 +13,7 @@ inline void fillSavedCredentials(Request& req,const Text& owner,const Text& secr
     }else if(req.key.empty()) req.key=saved;
 }
 
+inline void validateProxyAuth(Request&,const Json&);
 // Preview and save must resolve exactly the same inputs. Only reuse a proxy
 // password when the entire saved address, including its protocol, matches.
 inline Request editedConnection(Db& d,const Text& owner,const Json& j,const Text& proxy,const Vault& vault){
@@ -20,6 +21,19 @@ inline Request editedConnection(Db& d,const Text& owner,const Json& j,const Text
     req.proxy=proxy;
     req.key=trim(field(j,"key",4096,true));
     req.proxyAuth=j.value("auth","");
+    validateProxyAuth(req,j);
+    const bool clear=j.value("clearAuth",false);
+    if(!owner.empty()){
+        Query row(d,"SELECT proxy,secret FROM profiles WHERE id=?",{owner});
+        require(row.next(),"账号不存在");
+        bool reuse=!clear && req.proxyAuth.empty() && !proxy.empty() && row.get(0)==proxy;
+        fillSavedCredentials(req,owner,row.get(1),reuse,vault);
+    }
+    return req;
+}
+
+inline void validateProxyAuth(Request& req,const Json& j){
+    const auto& proxy=req.proxy;
     auto& auth=req.proxyAuth;
     const bool clear=j.value("clearAuth",false);
     require(auth.size()<=512 && std::all_of(auth.begin(),auth.end(),[](unsigned char c){
@@ -30,13 +44,7 @@ inline Request editedConnection(Db& d,const Text& owner,const Json& j,const Text
         require(!clear && !proxy.empty() && sep>0 && sep!=Text::npos && sep+1<auth.size(),
                 "请填写代理地址及 用户名:密码");
     }
-    if(!owner.empty()){
-        Query row(d,"SELECT proxy,secret FROM profiles WHERE id=?",{owner});
-        require(row.next(),"账号不存在");
-        bool reuse=!clear && auth.empty() && !proxy.empty() && row.get(0)==proxy;
-        fillSavedCredentials(req,owner,row.get(1),reuse,vault);
-    }
-    return req;
+
 }
 
 inline Json fetchModels(Request& req,const Transport& send,const std::atomic_bool& cancel){

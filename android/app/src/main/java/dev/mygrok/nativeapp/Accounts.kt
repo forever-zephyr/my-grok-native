@@ -45,7 +45,12 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
         val draft = if (selected && vm.chat.isEmpty()) vm.draft.isNotEmpty() else p.optBoolean("hasDraft")
         val details = if (p.optBoolean("web")) listOfNotNull("官网 · 手动记录", if (draft) "新对话有草稿" else null)
             else listOfNotNull(p.getString("route"), p.getString("model"),
-            if (!p.getBoolean("ready")) "待填 API Key" else null, if (draft) "新对话有草稿" else null)
+            when {
+                p.getBoolean("ready") -> null
+                p.optBoolean("signedIn") -> "待授权套餐"
+                p.optBoolean("chatgpt") -> "待登录"
+                else -> "待填 API Key"
+            }, if (draft) "新对话有草稿" else null)
         Surface(onClick = {
             if (selected) vm.panel = ""
             else if (vm.hasPendingExtras) pending = p
@@ -60,6 +65,7 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
                 }
                 TextButton({ when {
                     p.optBoolean("web") -> vm.editWeb(p)
+                    p.optBoolean("chatgpt") -> vm.editGPT(p)
                     p.optBoolean("local") -> vm.editLocal(p)
                     else -> vm.edit(p)
                 } }, enabled = idle) { Text("编辑") }
@@ -70,6 +76,7 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
     Button({ vm.edit(null) }, enabled = idle) { Text("添加账号") }
     WebEntry(vm, idle)
     LocalEntry(vm, idle)
+    ChatGPTEntry(vm, idle)
     pending?.let { p ->
         SwitchWarning(p.getString("name"), { pending = null }) { pending = null; activate(p) }
     }
@@ -156,4 +163,54 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
         if (saved) TextButton({ vm.panel = "logout" }, enabled = idle) { Text("退出账号") }
         TextButton({ vm.panel = "deleteAccount" }, enabled = idle) { Text("删除账号") }
     }
+}
+
+@Composable internal fun ChatGPTEntry(vm: Client, idle: Boolean) {
+    FilledTonalButton({ vm.editGPT() }, enabled = idle) { Text("Continue with ChatGPT") }
+}
+
+@Composable internal fun ChatGPTEditor(vm: Client, idle: Boolean) {
+    val p = vm.editing
+    var name by remember(p) { mutableStateOf(p?.getString("name") ?: generateSequence(1) { it + 1 }
+        .map { if (it == 1) "ChatGPT" else "ChatGPT $it" }
+        .first { candidate -> vm.accounts.none { it.getString("name") == candidate } }) }
+    var proxy by remember(p) { mutableStateOf(p?.getString("proxy").orEmpty()) }
+    var auth by remember(p) { mutableStateOf("") }
+    var clear by remember(p) { mutableStateOf(false) }
+    var warn by remember { mutableStateOf(false) }
+    fun login() {
+        val cmd = command("loginGPT", p?.getString("id").orEmpty()).put("name", name)
+            .put("proxy", proxy).put("auth", auth).put("clearAuth", clear).put("consent", true)
+        if (p != null) cmd.put("returnOwner", vm.owner).put("chat", vm.chat)
+        vm.execute(cmd)
+    }
+    Text("ChatGPT", style = MaterialTheme.typography.headlineSmall)
+    Text("继续后在系统浏览器授权。发送文字会使用所选 ChatGPT 套餐额度，可能消耗点数。对话保存在本机，不同步官网历史。")
+    if (vm.busy == "loginGPT") {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text("正在等待浏览器授权，完成后请返回。五分钟内有效。")
+        TextButton(vm::cancel) { Text("取消登录") }
+        return
+    }
+    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
+        label = { Text("显示名称") })
+    OutlinedTextField(proxy, { proxy = it }, Modifier.fillMaxWidth(), singleLine = true,
+        label = { Text("代理地址（可选）") }, placeholder = { Text("socks5h://主机:端口") },
+        supportingText = { Text("支持 HTTP 或 SOCKS5H。浏览器使用系统网络，应用在授权成功后保存设置。") })
+    if (proxy.isNotBlank()) {
+        OutlinedTextField(auth, { auth = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !clear,
+            label = { Text("代理用户名:密码（可选）") }, visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            supportingText = { Text("仅使用可信代理。地址相同时留空沿用已保存的认证。") })
+        if (p?.optBoolean("signedIn") == true) FilterChip(clear, { clear = !clear; auth = "" }, { Text("清除代理认证") })
+    }
+    Button({ if (p == null && vm.hasPendingExtras) warn = true else login() },
+        enabled = idle && name.isNotBlank()) { Text("Continue with ChatGPT") }
+    TextButton(vm::managePlan, enabled = idle) { Text("管理套餐用量 ↗") }
+    Row {
+        if (p?.optBoolean("signedIn") == true) TextButton({ vm.panel = "logout" }, enabled = idle) { Text("退出账号") }
+        if (p != null) TextButton({ vm.panel = "deleteAccount" }, enabled = idle) { Text("删除账号与对话") }
+        TextButton({ vm.panel = "" }, enabled = idle) { Text("取消") }
+    }
+    if (warn) SwitchWarning(name, { warn = false }) { warn = false; login() }
 }

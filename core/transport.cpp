@@ -14,12 +14,17 @@ struct Call {
     const Sink& sink;
     const std::atomic_bool& cancel;
     std::exception_ptr failure;
+    Text oauthError;
 };
 size_t receive(char* buf,size_t size,size_t count,void* ptr) noexcept {
     auto& call=*static_cast<Call*>(ptr);
     if(call.cancel) return 0;
     long status=0;
     curl_easy_getinfo(call.handle,CURLINFO_RESPONSE_CODE,&status);
+    if(status==400 && call.oauthError.size()+size*count<=8192){
+        call.oauthError.append(buf,size*count);
+        return size*count;
+    }
     if(status<200 || status>=300) return 0; // Never expose provider error bodies or proxy responses.
     try { call.sink(Text(buf,size*count));return size*count; }
     catch(...) {call.failure=std::current_exception();return 0;}
@@ -64,19 +69,30 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
         headers.reset(next);
     };
     // The local transport has one fixed loopback origin. It can never carry credentials or uploads.
+    const auto service=request.service;
+    const bool openai=service!=Service::Grok;
+    const bool auth=service==Service::Token || service==Service::Revoke;
+    if(openai && (request.local || request.file || !request.removeId.empty() ||
+       ((auth || service==Service::Keys) && !request.key.empty())))
+        throw Error{"请求目标与账号不匹配"};
     if(request.local){
         if(!request.key.empty() || !request.proxy.empty() || !request.proxyAuth.empty() || request.file || !request.removeId.empty())
             throw Error{"本机请求不能携带密钥、代理或附件"};
-    }else add("Authorization: Bearer "+request.key);
+    }else if(!auth && service!=Service::Keys) add("Authorization: Bearer "+request.key);
     const bool deleting=!request.removeId.empty();
-    const bool chat=!request.models && !request.file && !deleting;
+    const bool chat=!auth && service!=Service::Keys && !request.models && !request.file && !deleting;
     Text endpoint="https://api.grok.com/v1/";
-    if(request.local) endpoint=request.models?"http://127.0.0.1:8080/v1/models":"http://127.0.0.1:8080/v1/chat/completions";
+    if(service==Service::Token) endpoint="https://auth.openai.com/api/accounts/oauth/token";
+    else if(service==Service::Revoke) endpoint="https://auth.openai.com/api/accounts/oauth/revoke";
+    else if(service==Service::Keys) endpoint="https://auth.openai.com/.well-known/jwks.json";
+    else if(service==Service::ChatGPT) endpoint=request.models?"https://api.openai.com/v1/models":"https://api.openai.com/v1/responses";
+    else if(request.local) endpoint=request.models?"http://127.0.0.1:8080/v1/models":"http://127.0.0.1:8080/v1/chat/completions";
     else if(deleting) {
         if(request.removeId.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")!=Text::npos)
             throw Error{"无效的文件标识"};
         endpoint+="files/"+request.removeId;
     } else endpoint+=request.models?"models":request.file?"files":"responses";
+    if(auth) add("Content-Type: application/x-www-form-urlencoded");
     if(chat) add("Content-Type: application/json");
     add(chat?"Accept: text/event-stream":"Accept: application/json");
     ok(curl_easy_setopt(h,CURLOPT_URL,endpoint.c_str()));
@@ -104,7 +120,7 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
     ok(curl_easy_setopt(h,CURLOPT_HTTPHEADER,headers.get()));
     ok(curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L));
     ok(curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,deleting?4L:20L));
-    ok(curl_easy_setopt(h,CURLOPT_TIMEOUT,deleting?8L:request.models?40L:360L));
+    ok(curl_easy_setopt(h,CURLOPT_TIMEOUT,(deleting || service==Service::Revoke)?8L:chat?360L:40L));
     ok(curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,receive));
     ok(curl_easy_setopt(h,CURLOPT_WRITEDATA,&call));
     ok(curl_easy_setopt(h,CURLOPT_XFERINFOFUNCTION,progress));
@@ -129,7 +145,7 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
         ok(curl_mime_data(doc,request.file->data(),request.file->size()));
         ok(curl_easy_setopt(h,CURLOPT_MIMEPOST,form.get()));
     } else if(deleting) ok(curl_easy_setopt(h,CURLOPT_CUSTOMREQUEST,"DELETE"));
-    else if(chat) ok(curl_easy_setopt(h,CURLOPT_POSTFIELDS,request.body.c_str()));
+    else if(chat || auth) ok(curl_easy_setopt(h,CURLOPT_POSTFIELDS,request.body.c_str()));
     auto rc=curl_easy_perform(h);
     if(cancel) throw Error{"已停止，输入已保留"};
     if(call.failure) std::rethrow_exception(call.failure);
@@ -147,6 +163,20 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
         if(tunnel>=400) throw Error{"代理未能建立隧道，HTTP "+std::to_string(tunnel)};
         if(rc==CURLE_COULDNT_RESOLVE_PROXY) throw Error{"无法解析代理地址，请检查主机名",true};
         if(rc==CURLE_PROXY) throw Error{"代理握手失败，请核对协议、端口和认证信息"};
+    }
+    if(openai){
+        if(auth && code==400){
+            auto j=Json::parse(call.oauthError,nullptr,false);
+            Text reason;
+            if(j.is_object() && j.contains("error") && j["error"].is_string()) reason=j["error"];
+            bool expired=reason=="invalid_grant" || reason=="invalid_refresh_token" || reason=="token_expired" ||
+                         reason=="refresh_token_expired" || reason=="refresh_token_invalidated" || reason=="refresh_token_reused";
+            throw Error{"ChatGPT 授权失败，请重新登录",false,expired};
+        }
+        if(code==401) throw Error{"ChatGPT 授权已失效，请编辑账号重新登录"};
+        if(code==403) throw Error{"ChatGPT 拒绝访问，请检查套餐资格、地区和工作区权限"};
+        if(code==429) throw Error{"ChatGPT 请求受限，请稍后再试或在用量页面检查套餐限额"};
+        if(service==Service::Revoke && code>=200 && code<300 && code!=200) throw Error{"未确认撤销"};
     }
     if(code==401 || code==403) throw Error{"请检查 API Key 和访问权限"};
     if(code==429) throw Error{"请求受限，请检查额度或稍后重试",true};

@@ -129,7 +129,7 @@ Json quoteTurn(Db& d,const Text& owner,const Text& chat,const Json& j){
             "草稿已变化，请重新打开对话再引用");
     const Text newline=j.value("crlf",false)?"\r\n":"\n";
     if(!text.empty()) text+=newline+newline;
-    text+=side=="q"?"> 我：":webProfile(d,owner)?"> 回复（手动记录）：":localProfile(d,owner)?"> 本机模型：":"> Grok：";
+    text+=side=="q"?"> 我：":webProfile(d,owner)?"> 回复（手动记录）：":localProfile(d,owner)?"> 本机模型：":chatGPT(d,owner)?"> ChatGPT：":"> Grok：";
     text+=newline+"> ";
     for(size_t i=0;i<original.size();++i){
         if(original[i]=='\r' || original[i]=='\n'){

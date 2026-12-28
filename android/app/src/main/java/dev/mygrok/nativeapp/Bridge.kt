@@ -17,6 +17,8 @@ class Bridge(private val onText: (String) -> Unit) {
     private external fun dispatch(path: ByteArray, command: ByteArray, files: Array<ByteArray>): ByteArray?
     external fun previewSample(width: Int, height: Int): Int
     external fun cancel()
+    var openBrowser: ((String) -> Unit)? = null
+    fun browser(bytes: ByteArray) { checkNotNull(openBrowser)(bytes.decodeToString()) }
     fun delta(bytes: ByteArray) = onText(bytes.decodeToString())
 
     fun vault(seal: Boolean, owner: ByteArray, input: ByteArray): ByteArray {

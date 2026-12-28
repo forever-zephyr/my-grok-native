@@ -10,7 +10,7 @@ std::mutex serial;
 void check(JNIEnv* e) {
     if(e->ExceptionCheck()){
         e->ExceptionClear();
-        throw Error{"系统密钥服务不可用，请重新填写 API Key"};
+        throw Error{"系统密钥服务不可用，请检查设备安全设置"};
     }
 }
 Text read(JNIEnv* e,jbyteArray bytes) {
@@ -39,6 +39,7 @@ Java_dev_mygrok_nativeapp_Bridge_dispatch(JNIEnv* e,jobject self,jbyteArray path
         cancelled=false;
         auto cls=e->GetObjectClass(self);
         auto vault=e->GetMethodID(cls,"vault","(Z[B[B)[B");
+        auto browser=e->GetMethodID(cls,"browser","([B)V");
         auto delta=e->GetMethodID(cls,"delta","([B)V");
         check(e);
         auto raw=read(e,command);
@@ -71,7 +72,15 @@ Java_dev_mygrok_nativeapp_Bridge_dispatch(JNIEnv* e,jobject self,jbyteArray path
             e->CallVoidMethod(self,delta,bytes);
             e->DeleteLocalRef(bytes);
             check(e);
-        },cancelled,https,files);
+        },cancelled,https,files,[&](const Text& url){
+            auto bytes=array(e,url);
+            e->CallVoidMethod(self,browser,bytes);
+            e->DeleteLocalRef(bytes);
+            if(e->ExceptionCheck()){
+                e->ExceptionClear();
+                throw Error{"无法打开系统浏览器，请检查默认浏览器设置"};
+            }
+        });
         // The file path returns the original serialized bytes with a success marker.
         // Avoid rebuilding large backup trees on the managed heap.
         if(exporting && result.contains("bytes")){

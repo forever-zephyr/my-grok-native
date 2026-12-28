@@ -141,6 +141,17 @@ class Client(app: Application) : AndroidViewModel(app) {
     var editing by mutableStateOf<JSONObject?>(null)
     var manualAnswer by mutableStateOf("")
     var incoming by mutableStateOf("")
+    fun editGPT(p: JSONObject? = null) {
+        editing = p
+        panel = "chatgpt"
+    }
+    fun managePlan() {
+        runCatching { browse("https://chatgpt.com/settings/usage") }.onFailure { error = "无法打开浏览器" }
+    }
+    private fun browse(url: String) {
+        getApplication<Application>().startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
     fun editLocal(p: JSONObject? = null) {
         editing = p
         panel = "localEdit"
@@ -178,6 +189,7 @@ class Client(app: Application) : AndroidViewModel(app) {
             finally {busy=""}
         }
     }
+    var modelNames by mutableStateOf(JSONObject())
     var models by mutableStateOf(listOf<String>())
     val owner get() = state.optString("owner")
     val chat get() = state.optString("chat")
@@ -241,8 +253,8 @@ class Client(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    init { execute(command("view")) }
-    override fun onCleared() { flushDraft(); reader.stop(); if (busy in listOf("send", "models", "probe")) bridge.cancel() }
+    init { bridge.openBrowser = ::browse; execute(command("view")) }
+    override fun onCleared() { flushDraft(); reader.stop(); if (busy in listOf("send", "models", "probe", "loginGPT")) bridge.cancel() }
     fun cancel() = bridge.cancel()
     fun edit(p: JSONObject?) {
         editing = p
@@ -314,6 +326,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                     op == "probe" -> onProbe?.invoke(result)
                     op == "models" -> {
                         val ids = result.getJSONArray("models")
+                        modelNames = result.optJSONObject("names") ?: JSONObject()
                         models = List(ids.length()) { ids.getString(it) }
                     }
                     op == "index" -> {
@@ -341,7 +354,8 @@ class Client(app: Application) : AndroidViewModel(app) {
                     else -> {
                         val accountChanged = owner != result.optString("owner") ||
                             (op == "logout" && cmd.optString("owner") == owner)
-                        if (accountChanged || ((op == "save" || op == "saveLocal") && cmd.optString("owner") == owner)) {
+                        if (accountChanged || ((op == "loginGPT" || op == "save" || op == "saveLocal") && cmd.optString("owner") == owner)) {
+                            modelNames = JSONObject()
                             models = emptyList()
                             usage = JSONObject()
                         }
@@ -428,6 +442,7 @@ class MainActivity : ComponentActivity() {
     val focus = remember { FocusRequester() }
     val active = vm.current
     val web = active?.optBoolean("web") == true
+    val gpt = active?.optBoolean("chatgpt") == true
     val local = active?.optBoolean("local") == true
     val idle = vm.busy.isEmpty()
     fun handleFile(uri: Uri?) {
@@ -517,8 +532,14 @@ class MainActivity : ComponentActivity() {
                 val model = vm.state.optString("model").ifBlank { active.getString("model") }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (web) WebLaunch(vm, Modifier.weight(1f), idle)
-                    else TextButton({vm.panel="models"}, enabled=idle, modifier=Modifier.weight(1f)) {
-                        Text(model + "  ·  " + active.getString("route") + " ▾",
+                    else TextButton({
+                        if (gpt && !active.optBoolean("ready")) vm.editGPT(active)
+                        else {
+                            vm.panel="models"
+                            if (gpt) vm.execute(command("models", vm.owner))
+                        }
+                    }, enabled=idle, modifier=Modifier.weight(1f)) {
+                        Text((if (gpt) "ChatGPT 套餐 · " + vm.modelNames.optString(model, model) else model + "  ·  " + active.getString("route")) + " ▾",
                             maxLines=1, overflow=TextOverflow.Ellipsis)
                     }
                     if (!sending && turns.isNotEmpty() && awayFromEnd) {
@@ -571,11 +592,15 @@ class MainActivity : ComponentActivity() {
                         Text("在下方写好提问，点上方「复制提问并打开官网」。在 Grok 中粘贴并发送，再回来点「记回复」。")
                         Spacer(Modifier.height(8.dp))
                         Text("也可以直接录入已有问答。内容明文保存在本机，官网账号和网络由外部应用管理。", style = MaterialTheme.typography.bodySmall)
+                    } else if (gpt && active?.optBoolean("ready") != true) {
+                        Text(if (active?.optBoolean("signedIn") == true) "尚未授权使用套餐额度" else "登录后可继续使用本地对话")
+                        Button({ vm.editGPT(active) }, enabled = idle) { Text("Continue with ChatGPT") }
                     } else if (active?.optBoolean("ready") != true) {
                         Text("使用个人 Grok API Key，按 API 单独计费。可为每个账号设置不同代理。")
                         Spacer(Modifier.height(16.dp))
                         Button({vm.edit(active)}, enabled = idle) { Text(if (active == null) "添加账号" else "补填 API Key") }
                         if (active == null) {
+                            ChatGPTEntry(vm, idle)
                             WebEntry(vm, idle)
                             LocalEntry(vm, idle)
                         }
@@ -617,7 +642,7 @@ class MainActivity : ComponentActivity() {
                 Text("将创建新分支，原对话保留", Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
                 TextButton(vm::cancelFork,enabled=idle){Text("取消分支")}
             }
-            if(active?.optBoolean("ready")==true && !local && !sending) ComposerTools(vm)
+            if(active?.optBoolean("ready")==true && !local && !gpt && !sending) ComposerTools(vm)
             Row(Modifier.padding(vertical = 6.dp),verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(vm.input,{vm.changeInput(it)},Modifier.weight(1f).focusRequester(focus),
                     enabled=idle && active!=null,
@@ -637,6 +662,7 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 when(vm.panel) {
                     "share" -> IncomingText(vm, idle)
+                    "chatgpt" -> ChatGPTEditor(vm, idle)
                     "localEdit" -> LocalEditor(vm, idle)
                     "webEdit" -> WebEditor(vm, idle)
                     "record" -> RecordAnswer(vm, idle)
@@ -702,7 +728,7 @@ class MainActivity : ComponentActivity() {
                             "deleteAccount" -> if (vm.editing?.optBoolean("web") == true)
                                 "删除「${vm.editing?.getString("name")}」中的全部本地记录？官网内容不受影响。"
                                 else "删除「${vm.editing?.getString("name")}」、用量统计及全部本地对话？"
-                            "logout" -> "清除「${vm.editing?.getString("name")}」的 API Key 和代理密码？本地对话将保留。"
+                            "logout" -> if (vm.editing?.optBoolean("chatgpt") == true) "撤销此 ChatGPT 授权并退出？本地对话将保留。" else "清除「${vm.editing?.getString("name")}」的 API Key 和代理密码？本地对话将保留。"
                             else -> "永久删除此对话？"
                         })
                         Row {

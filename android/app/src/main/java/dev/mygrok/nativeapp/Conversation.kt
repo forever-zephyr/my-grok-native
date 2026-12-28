@@ -101,27 +101,31 @@ import org.json.JSONObject
     var query by remember { mutableStateOf("") }
     val favorites = vm.state.getJSONArray("favorites")
     val stars = List(favorites.length()) { favorites.getString(it) }
-    val choices = (stars + selected + vm.models).distinct().filter { it.contains(query.trim(), true) }
+    val gpt = vm.current?.optBoolean("chatgpt") == true
+    val choices = (if (gpt) vm.models else (stars + selected + vm.models).distinct()).filter {
+        it.contains(query.trim(), true) || vm.modelNames.optString(it).contains(query.trim(), true)
+    }
     val idle = vm.busy.isEmpty()
     fun update(id: String) {
         vm.execute(command("switchModel", vm.owner, vm.chat).put("model", id))
     }
     Text(if (vm.chat.isEmpty()) "新对话默认模型" else "切换当前对话模型", style = MaterialTheme.typography.headlineSmall)
+    if (gpt) TextButton(vm::managePlan) { Text("使用 ChatGPT 套餐 · 管理额度 ↗") }
     Text("当前模型 · $selected", style = MaterialTheme.typography.labelLarge)
     OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text("搜索或输入模型 ID") })
+        label = { Text(if (gpt) "搜索可用模型" else "搜索或输入模型 ID") })
     Row {
         if (vm.busy == "models") TextButton(vm::cancel) { Text("停止加载") }
         else TextButton({ vm.execute(command("models", vm.owner)) },
             enabled = idle && vm.current?.optBoolean("ready") == true) { Text("刷新可用模型") }
-        if (query.isNotBlank()) TextButton({ update(query.trim()) }, enabled = idle) { Text("使用输入的 ID") }
+        if (!gpt && query.isNotBlank()) TextButton({ update(query.trim()) }, enabled = idle) { Text("使用输入的 ID") }
     }
-    if (choices.isEmpty()) Text("没有匹配的模型，可直接填写完整 ID")
+    if (choices.isEmpty() && idle) Text(if (gpt) "没有匹配的模型，请刷新" else "没有匹配的模型，可直接填写完整 ID")
     choices.take(100).forEach { id ->
         Surface(onClick = { update(id) }, enabled = idle, shape = RoundedCornerShape(18.dp),
             color = if (selected == id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(id, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(vm.modelNames.optString(id, id), Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 TextButton({
                     vm.execute(command("favorite", vm.owner, vm.chat).put("model",id).put("enabled",id !in stars))
                 }, enabled = idle) { Text(if (id in stars) "取消收藏" else "收藏") }

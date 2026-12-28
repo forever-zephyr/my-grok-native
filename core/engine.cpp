@@ -1,4 +1,4 @@
-#include "internal.hpp"
+#include "chatgpt.hpp"
 #include "inputs.hpp"
 #include "accounts.hpp"
 #include "versions.hpp"
@@ -22,6 +22,7 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
     while(profiles.next()) {
         Json p={{"name",profiles.get(1)},{"model",profiles.get(2)},{"proxy",profiles.get(3)},{"chats",Json::array()}};
         if(webProfile(d,profiles.get(0))) p["web"]=true;
+        if(chatGPT(d,profiles.get(0))) p["chatgpt"]=true;
         if(localProfile(d,profiles.get(0))) p["local"]=true;
         if(chat.empty()) ChatContext::read(d,profiles.get(0),{}).exportTo(p);
         if(chat.empty() && Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{profiles.get(0)}).next()) p["follow"]=false;
@@ -74,7 +75,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
     require(!profiles.empty(),"备份里没有账号");
     require(profiles.size()<=256,"单次最多导入 256 个账号");
     for(auto& p:profiles) {
-        require(p.size()==4+size_t(p.contains("local"))+size_t(p.contains("web"))+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders"))+size_t(p.contains("follow"))+size_t(p.contains("preferences")));
+        require(p.size()==4+size_t(p.contains("chatgpt"))+size_t(p.contains("local"))+size_t(p.contains("web"))+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders"))+size_t(p.contains("follow"))+size_t(p.contains("preferences")));
         Profile profile(p);
         auto original=profile.name;
         int suffix=1;
@@ -87,6 +88,10 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
             profile.name=original+tail;
         }
         auto id=addProfile(d,profile);
+        if(p.contains("chatgpt")){
+            require(p.at("chatgpt")==true && !p.contains("web") && !p.contains("local"),"ChatGPT 配置无效");
+            Query(d,"INSERT INTO chatgpt_profiles(owner) VALUES(?)",{id}).next();
+        }
         if(p.contains("local")){
             require(p.at("local")==true && !p.contains("web") && profile.proxy.empty(),"本机模型配置无效");
             Query(d,"INSERT INTO local_profiles(owner) VALUES(?)",{id}).next();
@@ -220,7 +225,7 @@ Text titleFor(const Text& q) {
 
 using namespace detail;
 Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& emit,
-         const std::atomic_bool& cancel,const Transport& send,const std::vector<Text>& files) {
+         const std::atomic_bool& cancel,const Transport& send,const std::vector<Text>& files,const Sink& browser) {
     try {
         Db d(dbPath);
         bool cleanupFailed=false;
@@ -316,13 +321,19 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         if(op=="view") return snapshot(d,owner,chat,page,j.value("search",""),j.value("before",""));
         if(!owner.empty() && (op=="probe" || op=="send" || op=="models") && webProfile(d,owner))
             throw Error{"官网记录不使用 API，请在官网提问后粘贴回复"};
+        Text warning;
+        const bool gpt=!owner.empty() && chatGPT(d,owner);
+        if(gpt && (op=="save" || op=="probe")) throw Error{"ChatGPT 请使用浏览器登录"};
+        if(gpt && (op=="logout" || op=="deleteAccount")) logoutGPT(d,owner,vault,send,cancel,warning);
         if(op=="probe"){
             require(owner.empty() || !localProfile(d,owner),"请从本机模型菜单刷新模型");
             auto req=editedConnection(d,owner,j,proxyAddress(j),vault);
             checkKey(req.key);
             return fetchModels(req,send,cancel);
         }
-        if(op=="send" || op=="models") {
+        if(op=="loginGPT"){
+            owner=loginGPT(d,owner,j,vault,send,browser,cancel,warning);
+        }else if(op=="send" || op=="models") {
             Request req;
             Text model;
             {
@@ -330,7 +341,10 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 require(p.next(),"请先添加账号");
                 model=p.get(0); req.proxy=p.get(1);
                 req.local=localProfile(d,owner);
-                if(req.local){
+                if(gpt){
+                    require(!req.local && p.get(2).empty() && files.empty() && j.value("tools",Json::array()).empty() &&
+                            j.value("files",Json::array()).empty(),"ChatGPT 目前只支持文字");
+                }else if(req.local){
                     require(req.proxy.empty() && p.get(2).empty(),"本机模型设置无效");
                     require(files.empty() && j.value("tools",Json::array()).empty() &&
                             j.value("files",Json::array()).empty(),"本机模型目前只支持文字");
@@ -340,6 +354,10 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 }
             }
             if(cancel) throw Error{"已停止"};
+            if(gpt){
+                connectGPT(d,owner,req,vault,send,cancel);
+                if(op=="models") return modelsGPT(req,send,cancel);
+            }
             if(op=="models") return fetchModels(req,send,cancel);
             auto q=field(j,"text",65536,!files.empty());
             if(trim(q).empty()) q="请分析所附内容。";
@@ -348,6 +366,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                     anchor.find_first_not_of("0123456789")==Text::npos),"分支位置无效");
             Json input=Json::array();
             if(!chat.empty()) model=Query(d,"SELECT model FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
+            require(!gpt || model!="choose-model","请先刷新并选择 ChatGPT 模型");
             auto context=ChatContext::read(d,owner,chat);
             if(!chat.empty()) {
                 if(!anchor.empty()) Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,anchor}).one();
@@ -533,11 +552,11 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             } else throw Error{"未知操作"};
         }
         // Editing an inactive account must not move the foreground conversation.
-        if((op=="save" || op=="saveLocal" || op=="saveWeb" || op=="logout" || op=="deleteAccount") && j.contains("returnOwner")){
+        if((op=="loginGPT" || op=="save" || op=="saveLocal" || op=="saveWeb" || op=="logout" || op=="deleteAccount") && j.contains("returnOwner")){
             owner=field(j,"returnOwner",32);
             chat=j.value("chat","");
         }
-        if(op=="save" || op=="saveLocal" || op=="saveWeb" || op=="activate" || op=="import" || op=="logout" || op=="deleteAccount"){
+        if(op=="loginGPT" || op=="save" || op=="saveLocal" || op=="saveWeb" || op=="activate" || op=="import" || op=="logout" || op=="deleteAccount"){
             if(!owner.empty()) Query(d,"INSERT INTO active_account(slot,owner) VALUES(1,?) "
                                        "ON CONFLICT(slot) DO UPDATE SET owner=excluded.owner",{owner}).next();
         }
@@ -546,6 +565,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         if(op=="deleteTurn" && result.at("turns").empty() && !j.value("before","").empty())
             result=snapshot(d,owner,chat,page,j.value("search",""));
         if(op=="import") result["summary"]=stats.summary();
+        if(!warning.empty()) result["warning"]=warning;
         if(cleanupFailed) result["warning"]="对话已保存，临时文档删除失败，请在官方文件管理中核对";
         d.exec("COMMIT");
         return result;

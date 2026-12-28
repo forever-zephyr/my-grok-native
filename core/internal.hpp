@@ -72,6 +72,9 @@ struct Db {
         exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;"
              "CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
              "name TEXT UNIQUE NOT NULL,model TEXT NOT NULL,proxy TEXT NOT NULL,secret BLOB);"
+             "CREATE TABLE IF NOT EXISTS oauth_host(slot INTEGER PRIMARY KEY CHECK(slot=1),uri TEXT NOT NULL);"
+             "CREATE TABLE IF NOT EXISTS chatgpt_profiles(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,"
+             "binding BLOB,session BLOB,enabled INTEGER NOT NULL DEFAULT 0);"
              "CREATE TABLE IF NOT EXISTS local_profiles(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS web_profiles(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS active_account(slot INTEGER PRIMARY KEY CHECK(slot=1),"
@@ -153,6 +156,9 @@ struct Query {
     }
 };
 
+inline bool chatGPT(Db& d,const Text& owner){
+    return Query(d,"SELECT 1 FROM chatgpt_profiles WHERE owner=?",{owner}).next();
+}
 inline bool localProfile(Db& d,const Text& owner){
     return Query(d,"SELECT 1 FROM local_profiles WHERE owner=?",{owner}).next();
 }

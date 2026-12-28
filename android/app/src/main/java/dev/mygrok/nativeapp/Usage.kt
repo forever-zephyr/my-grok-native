@@ -47,6 +47,7 @@ import java.text.NumberFormat
         Text("本机用量", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
         TextButton({ vm.panel = "accounts" }, enabled = idle) { Text("返回账号") }
     }
+    if (vm.current?.optBoolean("chatgpt") == true) TextButton(vm::managePlan) { Text("在 ChatGPT 管理套餐用量 ↗") }
     Text(name, style = MaterialTheme.typography.titleMedium)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((value, label) in listOf(1 to "今天", 7 to "近 7 天", 30 to "近 30 天", 0 to "全部")) {

@@ -21,7 +21,7 @@ Json favoriteModels(Db& d,const Text& owner) {
 Text transcript(Db& d,const Text& owner,const Text& chat) {
     auto title=Query(d,"SELECT title FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
     Text markdown="# "+title+"\n\n";
-    const Text heading=webProfile(d,owner)?"## 回复（手动记录）":localProfile(d,owner)?"## 本机模型":"## Grok";
+    const Text heading=webProfile(d,owner)?"## 回复（手动记录）":localProfile(d,owner)?"## 本机模型":chatGPT(d,owner)?"## ChatGPT":"## Grok";
     Query turns(d,"SELECT q,a FROM turns WHERE chat=? ORDER BY id",{chat});
     while(turns.next()){
         auto q=turns.get(0),a=turns.get(1);
@@ -38,13 +38,13 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
         if(selected.next()) owner=selected.get(0);
     }
     Query rows(d,"SELECT id,name,model,proxy,secret IS NOT NULL,EXISTS(SELECT 1 FROM drafts WHERE owner=profiles.id AND chat IS NULL),EXISTS(SELECT 1 FROM web_profiles WHERE owner=profiles.id),"
-                 "EXISTS(SELECT 1 FROM local_profiles WHERE owner=profiles.id) FROM profiles ORDER BY rowid");
+                 "EXISTS(SELECT 1 FROM local_profiles WHERE owner=profiles.id),g.owner IS NOT NULL,g.enabled,g.session IS NOT NULL FROM profiles LEFT JOIN chatgpt_profiles g ON g.owner=profiles.id ORDER BY profiles.rowid");
     while(rows.next()) {
         if(owner.empty()) owner=rows.get(0);
-        bool web=rows.get(6)=="1",local=rows.get(7)=="1";
+        bool web=rows.get(6)=="1",local=rows.get(7)=="1",gpt=rows.get(8)=="1";
         accounts.push_back({{"id",rows.get(0)},{"name",rows.get(1)},{"model",rows.get(2)},
-                            {"proxy",rows.get(3)},{"web",web},{"local",local},{"route",web?"官网":local?"本机":routeName(rows.get(3))},
-                            {"hasDraft",rows.get(5)=="1"},{"ready",local || rows.get(4)=="1"}});
+                            {"proxy",rows.get(3)},{"web",web},{"local",local},{"chatgpt",gpt},{"signedIn",rows.get(10)=="1"},{"route",gpt?"ChatGPT · "+routeName(rows.get(3)):web?"官网":local?"本机":routeName(rows.get(3))},
+                            {"hasDraft",rows.get(5)=="1"},{"ready",gpt?rows.get(9)=="1":local || rows.get(4)=="1"}});
     }
     if (!owner.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
     auto folder=selectedFolder(d,owner);

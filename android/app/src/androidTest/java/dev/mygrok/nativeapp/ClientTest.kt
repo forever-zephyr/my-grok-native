@@ -395,5 +395,11 @@ class ClientTest {
         ui.onNodeWithText("local  ·  本机 ▾").assertExists()
         ui.onNodeWithText("联网与工具").assertDoesNotExist()
         ui.onNodeWithText("发送").assertIsNotEnabled()
+        ui.runOnIdle { client.panel = "accounts" }
+        ui.onNodeWithText("Continue with ChatGPT").performScrollTo().performClick()
+        ui.onNodeWithText("代理地址（可选）").assertExists()
+        ui.onNodeWithText("管理套餐用量 ↗").assertExists()
+        ui.onNodeWithText("取消").performScrollTo().performClick()
+        ui.runOnIdle { Assert.assertTrue(client.current!!.getBoolean("local")) }
     }
 }
