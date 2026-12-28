@@ -270,11 +270,12 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         Text op=field(j,"op",16), owner=j.value("owner",""), chat=j.value("chat","");
         int page=j.value("page",0);
         require(page>=0 && page<=100000 && owner.size()<=32 && chat.size()<=32);
-        if(op=="globalSearch" || op=="previewAccounts" || op=="openResult" ||
+        if(op=="globalSearch" || op=="previewAccounts" || op=="previewProxy" || op=="openResult" ||
            op=="labels" || op=="batchProxy" || op=="addAccounts"){
-            d.exec((op=="globalSearch" || op=="previewAccounts")?"BEGIN":"BEGIN IMMEDIATE");
+            d.exec((op=="globalSearch" || op=="previewAccounts" || op=="previewProxy")?"BEGIN":"BEGIN IMMEDIATE");
             Json result;
-            if(op=="globalSearch") result=searchAll(d,j,page);
+            if(op=="globalSearch") result=searchAll(d,j,page,cancel);
+            else if(op=="previewProxy") result=proxyChanges(d,j,vault,false);
             else if(op=="previewAccounts") result=importAccounts(d,j,false);
             else if(op=="openResult"){
                 require(!owner.empty() && !chat.empty());
@@ -283,7 +284,10 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             }else{
                 Text summary;
                 if(op=="labels") updateLabels(d,j);
-                else if(op=="batchProxy") updateProxies(d,j,vault);
+                else if(op=="batchProxy"){
+                    auto report=proxyChanges(d,j,vault,true);
+                    summary="代理已更新 "+report.at("changed").dump()+" 个，未变化 "+report.at("unchanged").dump()+" 个";
+                }
                 else{
                     auto report=importAccounts(d,j,true);
                     summary="新增 "+report.at("added").dump()+" 个账号，跳过重名 "+report.at("skipped").dump()+" 个";
@@ -526,7 +530,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                     if(!folder.empty() && folder!="-") fileChat(d,chat,folder);
                 }else Query(d,"SELECT id FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
                 addTurn(d,chat,q,a);
-                consumeDraft(d,owner,j.value("chat",""),"",q);
+                consumeDraft(d,owner,j.value("chat",""),"",q,a);
             }else if(op=="save") {
                 require(owner.empty() || (!webProfile(d,owner) && !localProfile(d,owner)),"该类型不能绑定 API 密钥");
                 Profile p(j);

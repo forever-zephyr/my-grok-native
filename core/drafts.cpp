@@ -14,25 +14,38 @@ void storeDraft(Db& d,const Text& owner,const Text& chat,const Json& data) {
         require(!chat.empty() && fork.find_first_not_of("0123456789")==Text::npos);
         require(Query(d,"SELECT id FROM turns WHERE chat=? AND id=?",{chat,fork}).one()==fork);
     }
-    if(text.empty() && fork.empty()){
+    // An omitted reply (e.g. quoting text, or an older caller) preserves the current one.
+    Text reply;
+    if(data.contains("reply")){
+        reply=field(data,"reply",1024*1024,true);
+        require(reply.empty() || (fork.empty() && webProfile(d,owner)),"只能为官网记录保存回复草稿");
+    }else{
+        Query prior(d,"SELECT reply FROM drafts WHERE owner=? AND ifnull(chat,'')=?",{owner,chat});
+        if(prior.next()) reply=prior.get(0);
+    }
+    if(text.empty() && fork.empty() && reply.empty()){
         Query(d,"DELETE FROM drafts WHERE owner=? AND ifnull(chat,'')=?",{owner,chat}).next();
     }else{
-        Query(d,"INSERT INTO drafts(owner,chat,body,fork,previous) VALUES(?,nullif(?,''),?,?,?) "
-                "ON CONFLICT DO UPDATE SET body=excluded.body,fork=excluded.fork,previous=excluded.previous",
-                {owner,chat,text,fork,previous}).next();
+        Query(d,"INSERT INTO drafts(owner,chat,body,fork,previous,reply) VALUES(?,nullif(?,''),?,?,?,?) "
+                "ON CONFLICT DO UPDATE SET body=excluded.body,fork=excluded.fork,previous=excluded.previous,reply=excluded.reply",
+                {owner,chat,text,fork,previous,reply}).next();
     }
 }
 
 Json loadDraft(Db& d,const Text& owner,const Text& chat) {
-    Query row(d,"SELECT body,fork,previous FROM drafts WHERE owner=? AND ifnull(chat,'')=?",{owner,chat});
+    Query row(d,"SELECT body,fork,previous,reply FROM drafts WHERE owner=? AND ifnull(chat,'')=?",{owner,chat});
     if(!row.next()) return Json::object();
-    return {{"text",row.get(0)},{"fork",row.get(1)},{"previous",row.get(2)}};
+    Json draft={{"text",row.get(0)},{"fork",row.get(1)},{"previous",row.get(2)}};
+    auto reply=row.get(3);
+    if(!reply.empty()) draft["reply"]=std::move(reply);
+    return draft;
 }
 
-void consumeDraft(Db& d,const Text& owner,const Text& chat,const Text& fork,const Text& submitted) {
+void consumeDraft(Db& d,const Text& owner,const Text& chat,const Text& fork,const Text& submitted,const Text& answer) {
     // A newer edit from another window must survive an older request completing.
-    Query(d,"DELETE FROM drafts WHERE owner=? AND ifnull(chat,'')=? AND fork=? AND body=? AND previous=''",
-          {owner,chat,fork,submitted}).next();
+    Query(d,"DELETE FROM drafts WHERE owner=? AND ifnull(chat,'')=? AND fork=? AND body=? AND previous='' "
+            "AND (reply='' OR reply=?)",
+          {owner,chat,fork,submitted,answer}).next();
     if(!fork.empty())
         Query(d,"UPDATE drafts SET body=previous,previous='',fork='' WHERE owner=? AND chat=? AND fork=? AND body=?",
               {owner,chat,fork,submitted}).next();

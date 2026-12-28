@@ -381,6 +381,17 @@ class ClientTest {
         ui.onNodeWithText("记回复").performClick()
         ui.onNodeWithText("保存问答").assertIsNotEnabled()
         ui.onNodeWithText("粘贴或输入回复").performScrollTo().performTextInput("offline answer")
+        ui.onNodeWithText("返回").performScrollTo().performClick()
+        val webOwner = ui.runOnIdle { client.owner }
+        ui.runOnIdle { client.execute(command("activate", view.getString("owner"))) }
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.owner != webOwner }
+        ui.runOnIdle {
+            Assert.assertEquals("", client.manualAnswer)
+            client.execute(command("activate", webOwner))
+        }
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.owner == webOwner }
+        ui.onNodeWithText("续写回复").performClick()
+        ui.onNodeWithText("offline answer").assertExists()
         ui.onNodeWithText("保存问答").performScrollTo().performClick()
         ui.waitUntil(15000) { client.busy.isEmpty() && client.panel.isEmpty() && client.chat.isNotEmpty() }
         ui.runOnIdle {
@@ -500,7 +511,8 @@ class ClientTest {
         ui.onNodeWithText("选中筛选结果").performScrollTo().performClick()
         ui.onNodeWithText("代理地址（留空直连）").performScrollTo().performTextInput("http://localhost:8000")
         ui.onNodeWithText("核对更改").performScrollTo().performClick()
-        ui.onNodeWithText("修改 1 个账号的代理？").assertExists()
+        ui.waitUntil(15000) { ui.onAllNodesWithText("修改 1 个账号的代理？").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Extra · 直连 → http://localhost:8000").assertExists()
         ui.onNodeWithText("确认修改").performClick()
         ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "accounts" }
         ui.runOnIdle {

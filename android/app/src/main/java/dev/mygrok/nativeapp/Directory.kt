@@ -5,7 +5,8 @@ import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -32,7 +33,7 @@ private fun JSONObject.isApi() = !optBoolean("web") && !optBoolean("local") && !
     Text("仅在本机保存。可按分组、标签和备注搜索，请勿填写凭据。")
     OutlinedTextField(group, { group = it }, Modifier.fillMaxWidth(), enabled = idle, singleLine = true,
         label = { Text("分组") })
-    val groups = vm.accounts.map { it.optString("group") }.filter { it.isNotEmpty() }.distinct()
+    val groups = remember(vm.state) { vm.accounts.map { it.optString("group") }.filter { it.isNotEmpty() }.distinct() }
     if (groups.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         groups.forEach { FilterChip(group == it, { group = it }, { Text(it) }, enabled = idle) }
     }
@@ -56,15 +57,20 @@ private fun JSONObject.isApi() = !optBoolean("web") && !optBoolean("local") && !
     val apis = remember(vm.state) { vm.accounts.filter { it.isApi() } }
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var proxy by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<JSONObject?>(null) }
     var filter by remember { mutableStateOf("") }
-    val matches = apis.filter { it.matchesAccount(filter.trim()) }
+    val matches = remember(apis, filter) {
+        val term = filter.trim()
+        if (term.isEmpty()) apis else apis.filter { it.matchesAccount(term) }
+    }
+    fun request(op: String) = vm.directoryCommand(op).put("ids", JSONArray(selected.toList())).put("proxy", proxy)
     Text("批量代理 · 已选 ${selected.size}", style = MaterialTheme.typography.headlineSmall)
     Text("仅限 Grok API 账号。地址变更会清除对应的代理认证，原 API Key 保留。")
     OutlinedTextField(proxy, { proxy = it }, Modifier.fillMaxWidth(), enabled = idle, singleLine = true,
         label = { Text("代理地址（留空直连）") }, supportingText = { Text("http://主机:端口 或 socks5h://主机:端口") })
     Row {
-        Button({ confirm = true }, enabled = idle && selected.isNotEmpty()) { Text("核对更改") }
+        Button({ vm.execute(request("previewProxy"), onPreview = { preview = it }) },
+            enabled = idle && selected.isNotEmpty()) { Text("核对更改") }
         TextButton({ vm.panel = "accounts" }, enabled = idle) { Text("返回账号") }
     }
     if (apis.isEmpty()) Text("没有可修改的 API 账号")
@@ -77,32 +83,47 @@ private fun JSONObject.isApi() = !optBoolean("web") && !optBoolean("local") && !
             TextButton({ selected = emptySet() }, enabled = idle) { Text("清空选择") }
         }
     }
-    for (p in matches) {
-        val id = p.getString("id")
-        Surface(onClick = { selected = if (id in selected) selected - id else selected + id },
-            enabled = idle, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(id in selected, null)
-                Column(Modifier.padding(start = 10.dp)) {
-                    Text(p.getString("name"))
-                    Text(p.optString("proxy").ifBlank { "直连" }, style = MaterialTheme.typography.bodySmall)
+    if (apis.isNotEmpty() && matches.isEmpty()) Text("没有匹配的 API 账号")
+    val surface = MaterialTheme.colorScheme.surfaceContainerHigh
+    val shape = MaterialTheme.shapes.medium
+    val small = MaterialTheme.typography.bodySmall
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(matches, key = { it.getString("id") }, contentType = { "proxy" }) { p ->
+            val id = p.getString("id")
+            Surface(onClick = { selected = if (id in selected) selected - id else selected + id },
+                enabled = idle, shape = shape, color = surface) {
+                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(id in selected, null)
+                    Column(Modifier.padding(start = 10.dp)) {
+                        Text(p.getString("name"))
+                        Text(p.optString("proxy").ifBlank { "直连" }, style = small)
+                    }
                 }
             }
         }
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("修改 ${selected.size} 个账号的代理？") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text("目标 · " + proxy.trim().ifEmpty { "直连" })
-            Text("变更地址后需重新填写代理认证。")
-            apis.filter { it.getString("id") in selected }.forEach { Text(it.getString("name")) }
-        } },
-        confirmButton = { Button({
-            confirm = false
-            vm.execute(vm.directoryCommand("batchProxy").put("ids", JSONArray(selected.toList()))
-                .put("proxy", proxy).put("confirmed", true))
-        }, enabled = idle) { Text("确认修改") } },
-        dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+    preview?.let { report ->
+        val changed = report.getInt("changed")
+        val target = report.getString("proxy").ifEmpty { "直连" }
+        val rows = remember(report) { report.getJSONArray("items").rows() }
+        AlertDialog(onDismissRequest = { preview = null },
+            title = { Text(if (changed == 0) "代理地址未变化" else "修改 ${changed} 个账号的代理？") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("目标 · $target")
+                Text("地址不变 ${report.getInt("unchanged")} 个。仅变更地址的账号需重新填写代理认证。")
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(rows, key = { it.getString("id") }, contentType = { "route" }) { row ->
+                        val old = row.getString("from").ifEmpty { "直连" }
+                        Text(row.getString("name") + " · " + old + if (row.getBoolean("change")) " → $target" else " · 不变")
+                    }
+                }
+            } },
+            confirmButton = { Button({
+                preview = null
+                vm.execute(request("batchProxy").put("confirmed", true).put("preview", report))
+            }, enabled = idle && changed > 0) { Text("确认修改") } },
+            dismissButton = { TextButton({ preview = null }) { Text("取消") } })
+    }
 }
 
 internal fun readAccountList(input: InputStream): String {
@@ -148,13 +169,17 @@ internal fun readAccountList(input: InputStream): String {
     }
     preview?.let { report ->
         Text("新增 ${report.getInt("added")} 个 · 跳过重名 ${report.getInt("skipped")} 个")
-        val items = report.getJSONArray("items")
-        Button({ vm.execute(vm.directoryCommand("addAccounts").put("text", fileText ?: text).put("preview", items)) },
+        val previewItems = report.getJSONArray("items")
+        Button({ vm.execute(vm.directoryCommand("addAccounts").put("text", fileText ?: text).put("preview", previewItems)) },
             enabled = idle && report.getInt("added") > 0) { Text("确认新增") }
-        for (p in items.rows()) {
-            val status = if (p.getBoolean("skip")) "跳过" else "新增"
-            Text(listOf(status, p.getString("name"), p.getString("type"), p.getString("model"),
-                p.getString("group"), p.getString("proxy"), p.getString("tags"), p.getString("note")).filter(String::isNotEmpty).joinToString(" · "))
+        val entries = remember(previewItems) { previewItems.rows() }
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(entries, key = { it.getString("location") }, contentType = { "preview" }) { p ->
+                val status = if (p.getBoolean("skip")) p.getString("reason") + "，跳过" else "新增"
+                Text(listOf(p.getString("location"), status, p.getString("name"), p.getString("type"), p.getString("model"),
+                    p.getString("group"), p.getString("proxy"), p.getString("tags"), p.getString("note"))
+                    .filter(String::isNotEmpty).joinToString(" · "))
+            }
         }
     }
 }
@@ -174,11 +199,12 @@ internal fun JSONObject.matchesAccount(term: String) =
     OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), enabled = idle, singleLine = true,
         label = { Text("标题、提问或回复") })
     Row {
-        Button({ search(0) }, enabled = idle && query.isNotBlank()) { Text("搜索全部账号") }
+        if (vm.busy == "globalSearch") Button(vm::cancel) { Text("停止搜索") }
+        else Button({ search(0) }, enabled = idle && query.isNotBlank()) { Text("搜索全部账号") }
         TextButton({ vm.panel = "history" }, enabled = idle) { Text("返回历史") }
     }
     if (!result.has("query") || result.optString("query") != query.trim()) return
-    val rows = result.getJSONArray("items").rows()
+    val rows = remember(result) { result.getJSONArray("items").rows() }
     val page = result.getInt("page")
     if (rows.isEmpty()) Text("没有匹配的本地对话")
     if (page > 0 || result.getBoolean("more")) Row(verticalAlignment = Alignment.CenterVertically) {

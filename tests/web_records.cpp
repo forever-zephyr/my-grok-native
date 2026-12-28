@@ -1,4 +1,4 @@
-#include "engine.hpp"
+#include "internal.hpp"
 #include <cstdio>
 #include <stdexcept>
 using namespace native;
@@ -24,6 +24,16 @@ int main(){
     }
     Json draft={{"op","draft"},{"owner",owner},{"text","第一问"},{"fork",""},{"previous",""}};
     CHECK(exec(draft).at("saved")==true);
+    // Simulate the 0.20.0 schema. Reopening must migrate the table and retain the question.
+    {
+        detail::Db legacy(db);
+        legacy.exec("ALTER TABLE drafts DROP COLUMN reply");
+    }
+    CHECK(exec({{"op","view"}}).at("draft").at("text")=="第一问");
+    draft["reply"]="**本地回复**";
+    CHECK(exec(draft).at("saved")==true);
+    CHECK(exec({{"op","view"}}).at("draft").at("reply")=="**本地回复**");
+    CHECK(exec({{"op","export"}}).dump().find("本地回复")==Text::npos);
     Json record={{"op","record"},{"owner",owner},{"text","第一问"},{"answer","  "}};
     CHECK(exec(record).contains("error"));
     CHECK(exec({{"op","view"}}).at("draft").at("text")=="第一问");
@@ -46,7 +56,17 @@ int main(){
         CHECK(exec(link).contains("error"));
     }
     CHECK(exec({{"op","view"},{"owner",owner},{"chat",chat}}).at("webLink")==url);
+    Json pending={{"op","draft"},{"owner",owner},{"chat",chat},{"text",""},{"fork",""},{"previous",""},{"reply","private pending"}};
+    CHECK(exec(pending).at("saved")==true);
+    auto waiting=exec({{"op","view"},{"owner",owner},{"chat",chat}});
+    CHECK(waiting.at("draft").at("reply")=="private pending" && waiting.at("chats")[0].at("hasDraft")==true);
+    CHECK(exec({{"op","view"},{"owner",owner}}).at("draft").empty());
+    CHECK(exec({{"op","globalSearch"},{"query","private pending"}}).at("items").empty());
+    auto quoted=exec({{"op","quote"},{"owner",owner},{"chat",chat},{"side","a"},{"text",""},
+                      {"turn",waiting.at("turns")[0].at("id")}});
+    CHECK(quoted.at("draft").at("reply")=="private pending");
     auto file=exec({{"op","export"},{"owner",owner},{"chat",chat}}).at("backup");
+    CHECK(file.dump().find("private pending")==Text::npos);
     CHECK(file.at("accounts")[0].at("web")==true && file.dump().find(url)==Text::npos);
     link["link"]="";
     CHECK(exec(link).at("webLink")=="");
@@ -64,6 +84,17 @@ int main(){
     CHECK(exec({{"op","import"},{"backup",file}}).contains("error"));
     CHECK(exec({{"op","view"}}).at("accounts").size()==2);
     auto api=exec({{"op","save"},{"name","API"},{"model","fast"},{"key",""},{"proxy",""}}).at("owner");
+    pending["chat"]="";pending["owner"]=api;
+    CHECK(exec(pending).contains("error"));
+    pending["owner"]=owner;pending["chat"]=chat;pending["text"]="pending question";
+    CHECK(exec(pending).at("saved")==true);
+    auto stale=exec({{"op","record"},{"owner",owner},{"chat",chat},{"text","pending question"},{"answer","older reply"}});
+    CHECK(stale.at("draft").at("reply")=="private pending");
+    pending["reply"]=Text(1024*1024+1,'x');
+    CHECK(exec(pending).contains("error"));
+    pending["text"]="";pending["reply"]="";
+    CHECK(exec(pending).at("saved")==true);
+    CHECK(exec({{"op","view"},{"owner",owner},{"chat",chat}}).at("draft").empty());
     CHECK(exec({{"op","saveWeb"},{"owner",api},{"name","wrong"}}).contains("error"));
     CHECK(exec({{"op","record"},{"owner",api},{"text","q"},{"answer","a"}}).contains("error"));
     CHECK(exec({{"op","deleteAccount"},{"owner",other},{"returnOwner",owner},{"chat",chat}}).at("chat")==chat);

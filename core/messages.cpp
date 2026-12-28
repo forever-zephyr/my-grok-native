@@ -141,6 +141,7 @@ Json quoteTurn(Db& d,const Text& owner,const Text& chat,const Json& j){
     text+=newline+newline;
     require(text.size()<=65536,"引用后超过 64 KiB，请选择较短的内容复制");
     Json updated={{"text",std::move(text)},{"fork",draft.value("fork","")},{"previous",draft.value("previous","")}};
+    if(draft.contains("reply")) updated["reply"]=std::move(draft.at("reply"));
     storeDraft(d,owner,chat,updated);
     return {{"draft",std::move(updated)}};
 }

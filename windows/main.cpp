@@ -159,7 +159,7 @@ std::future<bool> draftWrite;
 Json captureDraft(){
     if(!draftDirty || from(state,"owner").empty()) return nullptr;
     return {{"op","draft"},{"owner",state.at("owner")},{"chat",state.at("chat")},
-            {"text",value(Draft)},{"fork",anchor},{"previous",beforeEdit}};
+            {"text",value(Draft)},{"fork",anchor},{"previous",beforeEdit},{"reply",manualAnswer}};
 }
 bool persistDraft(const Json& task){
     try {
@@ -211,6 +211,7 @@ void restoreDraft(const Json& saved){
     restoring=true;
     anchor=from(saved,"fork");
     beforeEdit=from(saved,"previous");
+    manualAnswer=from(saved,"reply");
     set(Draft,from(saved,"text"));
     msg(Draft,EM_SETSEL,-1,-1);
     set(Send,anchor.empty()?"发送":"发分支");
@@ -339,6 +340,9 @@ void layout(){
         for(int id:{Edit,UsageButton,FolderList,Organize,NewChat,ChatSettings,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite,Attach,ToolsButton,Dictate}) EnableWindow(controls[id],!busy && any);
         EnableWindow(controls[Send],any && (!busy || operation=="send"));
         EnableWindow(controls[DeleteChat],!busy && !from(state,"chat").empty());
+        const bool searching=busy && operation=="globalSearch";
+        set(SearchButton,searching?"停止":"搜索");
+        if(searching) EnableWindow(controls[SearchButton],TRUE);
         EnableWindow(controls[Prev],!busy && state.at("page").get<int>()>0);
         EnableWindow(controls[Next],!busy && state.at("more").get<bool>());
         bool web=isWeb();
@@ -348,7 +352,7 @@ void layout(){
             for(int id:{ActiveModel,SwitchModel,Favorite,ModelList}) ShowWindow(controls[id],SW_HIDE);
         }
         if(web){
-            set(Send,"记回复");
+            set(Send,manualAnswer.empty()?"记回复":"续写回复");
             webButton();
             set(ChatSettings,"官网链接…");
             EnableWindow(controls[ChatSettings],!busy && !from(state,"chat").empty());
@@ -718,6 +722,7 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
     });
 }
 void confirmImport(Json);
+void confirmProxy(Json);
 void showUsage(const Json& report);
 void showIndex(const Json& index);
 void action(int id,int code);
@@ -779,11 +784,12 @@ void finish(){
         set(Status,operation=="clearUsage"?"已清空当前账号的本机统计":"仅统计本机成功保存的回复");
         showUsage(report);
         return;
-    }else if(operation=="previewAccounts"){
+    }else if(operation=="previewAccounts" || operation=="previewProxy"){
         auto report=std::move(completed);
         completed=Json::object();
         layout();
-        confirmImport(std::move(report));
+        if(operation=="previewProxy") confirmProxy(std::move(report));
+        else confirmImport(std::move(report));
         return;
     }else if(operation=="index" || operation=="globalSearch"){
         auto index=std::move(completed);
@@ -822,7 +828,6 @@ void finish(){
         bool accountChanged=operation=="logout" || completed.at("owner")!=state.at("owner");
         if(accountChanged || operation=="batchProxy" || operation=="dav" || operation=="import" || operation=="save" || operation=="loginGPT"){catalog=Json::array();modelNames=Json::object();}
         if(operation=="send" || operation=="record" || accountChanged || completed.at("chat")!=state.at("chat")){
-            manualAnswer.clear();
             attachments.clear();enabledTools.clear();mediaLabels();
             restoreDraft(completed.at("draft"));
         }
@@ -832,7 +837,7 @@ void finish(){
         if(isLocal()) set(Status,"本机模型 · 仅文字 · 127.0.0.1:8080 · 请确认端口由可信服务使用");
         if(isWeb()) set(Status,"官网模式 · Ctrl + Enter 记录回复 · Ctrl + N 新对话 · 仅本机保存");
         if(operation=="addAccounts") set(Status,from(state,"summary"));
-        if(operation=="batchProxy") set(Status,"已更新所选 API 账号的代理");
+        if(operation=="batchProxy") set(Status,from(state,"summary"));
         if(operation=="labels") set(Status,"已保存账号分组、标签、备注和置顶设置");
         if(operation=="find") set(Status,"F3 查找更早结果   ·   Shift + F3 查找较新结果   ·   Ctrl + F 重新查找");
         if(operation=="deleteTurn") set(Status,"已删除本轮问答，其他轮次保留");
@@ -1669,7 +1674,22 @@ INT_PTR CALLBACK answerDialog(HWND h,UINT m,WPARAM wp,LPARAM){
     if(m!=WM_COMMAND || (LOWORD(wp)!=IDOK && LOWORD(wp)!=IDCANCEL)) return FALSE;
     Wide body(GetWindowTextLengthW(GetDlgItem(h,832))+1,0);
     body.resize(GetDlgItemTextW(h,832,body.data(),int(body.size())));
-    manualAnswer=utf8(body);
+    auto reply=utf8(body);
+    if(reply.size()>1024*1024 || (!body.empty() && reply.empty())){
+        if(LOWORD(wp)==IDCANCEL && MessageBoxW(h,L"回复不能保存为草稿。放弃本次编辑？",L"My Grok",
+                MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES) EndDialog(h,IDCANCEL);
+        else MessageBoxW(h,L"回复不能超过 1 MiB，请缩短后再保存。",L"My Grok",MB_ICONWARNING);
+        return TRUE;
+    }
+    if(LOWORD(wp)==IDOK && value(Draft).find_first_not_of(" \r\n\t")==Text::npos){
+        MessageBoxW(h,L"请返回补充提问后再保存问答。",L"My Grok",MB_ICONINFORMATION);
+        return TRUE;
+    }
+    if(reply!=manualAnswer){
+        manualAnswer=std::move(reply);
+        draftChanged();
+        set(Send,manualAnswer.empty()?"记回复":"续写回复");
+    }
     if(LOWORD(wp)==IDOK && manualAnswer.find_first_not_of(" \r\n\t")==Text::npos){
         SetFocus(GetDlgItem(h,832));return TRUE;
     }
@@ -1678,6 +1698,7 @@ INT_PTR CALLBACK answerDialog(HWND h,UINT m,WPARAM wp,LPARAM){
 }
 void action(int id,int code){
     if(busy){
+        if(id==SearchButton && operation=="globalSearch"){stop=true;set(Status,"正在停止搜索…");return;}
         if((id==SyncHistory && operation=="syncHistory") || (id==Dav && operation=="dav")){stop=true;set(Status,"正在取消同步…");return;}
         if(id==Follow && operation=="send"){followStream(!following);return;}
         if((id==Send && (operation=="send" || operation=="loginGPT")) || (id==Fetch && operation=="probe") || (id==ModelList && operation=="models")){stop=true;set(Status,"正在停止…");}
@@ -2019,7 +2040,7 @@ void action(int id,int code){
         stopSpeech();
         if(isWeb()){
             auto q=value(Draft);
-            if(q.find_first_not_of(" \r\n\t")==Text::npos){set(Status,"请先输入或粘贴提问");SetFocus(controls[Draft]);break;}
+            if(manualAnswer.empty() && q.find_first_not_of(" \r\n\t")==Text::npos){set(Status,"请先输入或粘贴提问");SetFocus(controls[Draft]);break;}
             if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(830),win,answerDialog,0)==IDOK)
                 begin({{"op","record"},{"owner",owner},{"chat",chat},{"text",q},{"answer",manualAnswer}});
             break;
@@ -2349,7 +2370,15 @@ int launch(HINSTANCE instance,int show){
         editWeb(false);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && isWeb() && value(Send)=="记回复";
+        auto webOwner=from(state,"owner");
         set(Draft,"offline question");
+        manualAnswer="pending web answer";draftChanged();
+        switchAccount(0);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && !isWeb() && manualAnswer.empty();
+        begin({{"op","activate"},{"owner",webOwner}});
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && manualAnswer=="pending web answer" && value(Send)=="续写回复";
         action(Send,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && isWeb() && state.at("turns").size()==1 && value(Draft).empty() &&
@@ -2372,7 +2401,7 @@ int launch(HINSTANCE instance,int show){
         if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(890),win,directoryDialog,(LPARAM)&batch)!=IDOK) return 27;
         begin(std::move(batch));
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
-        saved=saved && value(Status)=="已更新所选 API 账号的代理";
+        saved=saved && value(Status).find("代理已更新")==0;
         fs::path accountList=Wide(db)+L".csv";
         writeBackup(accountList,Text("name,type,note\r\nPackaged,web,批量导入"));
         begin(directoryCommand("previewAccounts"),accountList);

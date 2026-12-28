@@ -75,10 +75,10 @@ import androidx.compose.ui.unit.dp
 
 @Composable internal fun RecordAnswer(vm: Client, idle: Boolean) {
     Text("记录这一轮", style = MaterialTheme.typography.headlineSmall)
-    Text(vm.draft, maxLines = 3, overflow = TextOverflow.Ellipsis)
-    OutlinedTextField(vm.manualAnswer, { vm.manualAnswer = it }, Modifier.fillMaxWidth(), enabled = idle,
+    Text(vm.draft.ifBlank { "请返回补充提问后再保存问答" }, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    OutlinedTextField(vm.manualAnswer, vm::changeReply, Modifier.fillMaxWidth(), enabled = idle,
         label = { Text("粘贴或输入回复") }, minLines = 4, maxLines = 9)
-    Text("仅在本机保存，追加到对话末尾。未保存的回复在切换对话或退出时会丢失。", style = MaterialTheme.typography.bodySmall)
+    Text("回复草稿自动明文保存在本机，不参与同步。点「保存问答」后才加入历史。", style = MaterialTheme.typography.bodySmall)
     Row {
         Button({
             vm.execute(command("record", vm.owner, vm.chat).put("text", vm.draft).put("answer", vm.manualAnswer))

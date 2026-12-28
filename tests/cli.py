@@ -98,6 +98,12 @@ with tempfile.TemporaryDirectory() as work:
     assert preview['added'] == preview['skipped'] == 1 and len(json.loads(run().stdout)) == 3
     run('batch', listing, '--confirm')
     spare = next(p['id'] for p in json.loads(run().stdout) if p['name'] == 'spare')
+    dry = json.loads(run('proxy', 'http://localhost:8888', spare).stdout)
+    assert dry['changed'] == 1 and dry['items'][0]['from'] == ''
+    assert next(p for p in json.loads(run().stdout) if p['id'] == spare)['proxy'] == ''
+    run('proxy', '  ', '--confirm', spare, fail=True)
+    listing.write_bytes(b'x' * (512 * 1024 + 1))
+    assert '512 KiB' in run('batch', listing, fail=True).stderr
     run('proxy', 'http://localhost:8888', '--confirm', spare, owner, fail=True)
     run('proxy', 'http://localhost:8888', '--confirm', spare)
     assert next(p for p in json.loads(run().stdout) if p['id'] == spare)['route'] == 'HTTP'

@@ -64,7 +64,7 @@ import androidx.compose.ui.unit.dp
             vm.error = if (reply) "追加后超过回复上限 1 MiB" else "追加后超过提问上限 64 KiB"
             return
         }
-        if (reply) vm.manualAnswer = merged else vm.draft = merged
+        if (reply) vm.changeReply(merged) else vm.draft = merged
         vm.incoming = ""
         vm.panel = if (reply) "record" else ""
     }

@@ -36,11 +36,26 @@ INT_PTR CALLBACK directoryDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
         }else if(op=="previewAccounts"){
             SendDlgItemMessageW(h,901,EM_SETLIMITTEXT,524288,0);
             SetDlgItemTextW(h,901,wide(from(cmd,"text")).c_str());
+        }else if(op=="approveProxy"){
+            const auto& report=cmd.at("preview");
+            SetWindowTextW(h,L"核对代理 · 仅变更地址时清除对应代理认证");
+            SetDlgItemTextW(h,911,wide("将修改 "+report.at("changed").dump()+" 个 · 地址不变 "+
+                report.at("unchanged").dump()+" 个").c_str());
+            for(const auto& row:report.at("items")){
+                auto old=from(row,"from"),target=from(report,"proxy");
+                auto label=from(row,"name")+" · "+(old.empty()?"直连":old);
+                if(row.at("change")==true) label+=" → "+(target.empty()?Text("直连"):target);
+                else label+=" · 不变";
+                SendDlgItemMessageW(h,912,LB_ADDSTRING,0,(LPARAM)wide(label).c_str());
+            }
+            SendDlgItemMessageW(h,912,LB_SETHORIZONTALEXTENT,px(7500),0);
+            SetDlgItemTextW(h,IDOK,L"确认修改");
+            EnableWindow(GetDlgItem(h,IDOK),report.at("changed")!=0);
         }else if(op=="addAccounts"){
             const auto& report=cmd.at("report");
             SetDlgItemTextW(h,911,wide("新增 "+report.at("added").dump()+" 个 · 跳过重名 "+report.at("skipped").dump()+" 个").c_str());
             for(const auto& p:report.at("items")){
-                auto line=wide(Text(p.at("skip")==true?"跳过 · ":"新增 · ")+from(p,"name")+" · "+from(p,"type")+
+                auto line=wide(from(p,"location")+" · "+(p.at("skip")==true?from(p,"reason")+"，跳过 · ":"新增 · ")+from(p,"name")+" · "+from(p,"type")+
                                " · "+from(p,"model")+"  "+from(p,"group")+"  "+from(p,"proxy")+
                                "  "+from(p,"tags")+"  "+from(p,"note"));
                 SendDlgItemMessageW(h,912,LB_ADDSTRING,0,(LPARAM)line.c_str());
@@ -75,23 +90,21 @@ INT_PTR CALLBACK directoryDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
     }else if(op=="batchProxy"){
         auto list=GetDlgItem(h,891);
         Json ids=Json::array();
-        Wide names;
         for(int i=0;i<SendMessageW(list,LB_GETCOUNT,0,0);++i){
             if(SendMessageW(list,LB_GETSEL,i,0)<=0) continue;
             auto& p=state.at("accounts").at(size_t(SendMessageW(list,LB_GETITEMDATA,i,0)));
             ids.push_back(p.at("id"));
-            if(ids.size()<=8) names+=L"\n"+wide(from(p,"name"));
         }
         if(ids.empty()){
             if(smoke) EndDialog(h,IDCANCEL);
             else MessageBoxW(h,L"请先选择 API 账号。",L"批量代理",MB_ICONINFORMATION);
             return TRUE;
         }
-        auto proxy=fieldText(h,892);
-        auto prompt=L"将 "+std::to_wstring(ids.size())+L" 个账号改为 "+(proxy.empty()?Wide(L"直连"):wide(proxy))+
-                    L"？变更地址会清除代理认证。\n"+names+(ids.size()>8?L"\n…":L"");
-        if(!smoke && MessageBoxW(h,prompt.c_str(),L"确认批量修改",MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES) return TRUE;
-        cmd["ids"]=std::move(ids);cmd["proxy"]=proxy;cmd["confirmed"]=true;
+        cmd["op"]="previewProxy";
+        cmd["ids"]=std::move(ids);cmd["proxy"]=fieldText(h,892);
+    }else if(op=="approveProxy"){
+        cmd["op"]="batchProxy";
+        cmd["confirmed"]=true;
     }else if(op=="previewAccounts") cmd["text"]=fieldText(h,901);
     else if(op=="addAccounts"){
         cmd["preview"]=cmd.at("report").at("items");
@@ -103,6 +116,16 @@ INT_PTR CALLBACK directoryDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
 
 Json directoryCommand(const Text& op){
     return {{"op",op},{"owner",state.at("owner")},{"chat",state.at("chat")},{"before",from(state,"before")}};
+}
+void confirmProxy(Json report){
+    auto cmd=directoryCommand("approveProxy");
+    cmd["ids"]=Json::array();
+    for(const auto& row:report.at("items")) cmd["ids"].push_back(row.at("id"));
+    cmd["proxy"]=report.at("proxy");
+    cmd["preview"]=std::move(report);
+    if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(910),win,directoryDialog,(LPARAM)&cmd)==IDOK)
+        begin(std::move(cmd));
+    else set(Status,"未修改代理");
 }
 void confirmImport(Json report){
     auto cmd=directoryCommand("addAccounts");

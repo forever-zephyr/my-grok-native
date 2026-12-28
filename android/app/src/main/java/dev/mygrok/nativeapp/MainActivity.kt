@@ -103,7 +103,21 @@ class Client(app: Application) : AndroidViewModel(app) {
         }
         val changed = force || value.text != input.text
         input = value
-        if (!changed) return
+        if (changed) scheduleDraft()
+    }
+
+    fun changeReply(value: String) {
+        if (busy.isNotEmpty() || current?.optBoolean("web") != true || value == manualAnswer) return
+        if ('\u0000' in value || value.length > 1048576 ||
+            (value.length > 1048576 / 3 && value.encodeToByteArray().size > 1048576)) {
+            error = "回复含无效字符或超过 1 MiB，请分段记录。"
+            return
+        }
+        manualAnswer = value
+        scheduleDraft()
+    }
+
+    private fun scheduleDraft() {
         dirty = true
         debounce?.cancel()
         debounce = viewModelScope.launch {
@@ -118,6 +132,7 @@ class Client(app: Application) : AndroidViewModel(app) {
         debounce = null
         if (!dirty) return pendingSave
         val task = command("draft", owner, chat).put("text", draft).put("fork", fork).put("previous", previousDraft)
+        if (current?.optBoolean("web") == true) task.put("reply", manualAnswer)
         dirty = false
         val save = draftScope.async {
             try {
@@ -144,6 +159,7 @@ class Client(app: Application) : AndroidViewModel(app) {
         val text = saved.optString("text")
         fork = saved.optString("fork")
         previousDraft = saved.optString("previous")
+        manualAnswer = saved.optString("reply")
         input = TextFieldValue(text, TextRange(text.length))
         dirty = false
     }
@@ -152,6 +168,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     var panel by mutableStateOf("")
     var editing by mutableStateOf<JSONObject?>(null)
     var manualAnswer by mutableStateOf("")
+        private set
     var incoming by mutableStateOf("")
     fun editGPT(p: JSONObject? = null) {
         editing = p
@@ -267,7 +284,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     }
 
     init { bridge.openBrowser = ::browse; execute(command("view")) }
-    override fun onCleared() { flushDraft(); reader.stop(); if (busy in listOf("send", "models", "probe", "loginGPT", "syncHistory", "dav")) bridge.cancel() }
+    override fun onCleared() { flushDraft(); reader.stop(); if (busy in listOf("send", "models", "probe", "loginGPT", "syncHistory", "dav", "globalSearch")) bridge.cancel() }
     fun cancel() = bridge.cancel()
     fun edit(p: JSONObject?) {
         editing = p
@@ -347,7 +364,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                         state = updated
                         panel = ""
                     }
-                    op == "probe" || op == "previewAccounts" -> onPreview?.invoke(result)
+                    op == "probe" || op == "previewAccounts" || op == "previewProxy" -> onPreview?.invoke(result)
                     op == "globalSearch" -> messageIndex = result
                     op == "models" -> {
                         val ids = result.getJSONArray("models")
@@ -385,7 +402,6 @@ class Client(app: Application) : AndroidViewModel(app) {
                             usage = JSONObject()
                         }
                         if (op == "send" || op == "record" || accountChanged || chat != result.optString("chat")) {
-                            manualAnswer = ""
                             reader.stop()
                             pickerFor = null
                             confirmUpload = false
@@ -697,7 +713,9 @@ class MainActivity : ComponentActivity() {
                     placeholder={Text(if(web) "输入或粘贴提问" else if(vm.state.optString("before").isNotEmpty()) "发送将继续最新对话" else "输入消息")},maxLines=6,shape=RoundedCornerShape(22.dp))
                 Spacer(Modifier.width(8.dp))
                 if (sending) FilledTonalButton(vm::cancel) { Text("停止") }
-                else if (web) Button({ vm.panel = "record" }, enabled = idle && vm.draft.isNotBlank()) { Text("记回复") }
+                else if (web) Button({ vm.panel = "record" }, enabled = idle && (vm.draft.isNotBlank() || vm.manualAnswer.isNotEmpty())) {
+                    Text(if (vm.manualAnswer.isEmpty()) "记回复" else "续写回复")
+                }
                 else Button(vm::send,
                     enabled=idle && active?.optBoolean("ready")==true && (vm.draft.isNotBlank() || vm.files.isNotEmpty())) { Text("发送") }
             }

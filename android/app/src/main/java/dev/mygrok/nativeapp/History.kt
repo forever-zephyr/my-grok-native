@@ -96,7 +96,7 @@ internal fun JSONObject.folderName(id: String = optString("folder")): String {
     })
     rows.forEach { row ->
         val id = row.getString("id")
-        val marked = if (id == vm.chat) vm.draft.isNotEmpty() || vm.fork.isNotEmpty() else row.optBoolean("hasDraft")
+        val marked = if (id == vm.chat) (vm.draft.isNotEmpty() || vm.manualAnswer.isNotEmpty()) || vm.fork.isNotEmpty() else row.optBoolean("hasDraft")
         val details = buildList {
             if (marked) add("草稿")
             if (row.optBoolean("pinned")) add("已置顶")

@@ -100,7 +100,7 @@ struct Db {
              "CREATE TABLE IF NOT EXISTS folder_selection(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,"
              "folder TEXT REFERENCES folders(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS drafts(owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,"
-             "chat TEXT REFERENCES chats(id) ON DELETE CASCADE,body TEXT NOT NULL,fork TEXT NOT NULL,previous TEXT NOT NULL);"
+             "chat TEXT REFERENCES chats(id) ON DELETE CASCADE,body TEXT NOT NULL,fork TEXT NOT NULL,previous TEXT NOT NULL,reply TEXT NOT NULL DEFAULT '');"
              "CREATE UNIQUE INDEX IF NOT EXISTS draft_slot ON drafts(owner,ifnull(chat,''));"
              "CREATE INDEX IF NOT EXISTS draft_chat ON drafts(chat);"
              "CREATE TABLE IF NOT EXISTS profile_context(owner TEXT PRIMARY KEY NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,"
@@ -128,6 +128,15 @@ struct Db {
              "CREATE TABLE IF NOT EXISTS recovered(turn INTEGER NOT NULL,side TEXT NOT NULL,pos INTEGER NOT NULL,"
              "num INTEGER NOT NULL,name TEXT NOT NULL,content BLOB,PRIMARY KEY(turn,side,pos,num),"
              "FOREIGN KEY(turn,side,pos) REFERENCES variants(turn,side,pos) ON DELETE CASCADE);");
+        // Upgrade 0.20.0 and older databases without replacing existing question drafts.
+        auto hasReply=[&](){
+            return sqlite3_table_column_metadata(raw,"main","drafts","reply",nullptr,nullptr,nullptr,nullptr,nullptr)==SQLITE_OK;
+        };
+        if(!hasReply()){
+            exec("BEGIN IMMEDIATE");
+            if(!hasReply()) exec("ALTER TABLE drafts ADD COLUMN reply TEXT NOT NULL DEFAULT ''");
+            exec("COMMIT");
+        }
     }
     void exec(const char* sql) {
         require(sqlite3_exec(db.get(),sql,nullptr,nullptr,nullptr)==SQLITE_OK,"数据库操作失败，请检查存储空间");
@@ -195,7 +204,7 @@ Text addChat(Db&,const Text&,const Text&,const Text&);
 Text addTurn(Db&,const Text&,const Text&,const Text&,const Json& info=Json::object());
 void storeDraft(Db&,const Text& owner,const Text& chat,const Json&);
 Json loadDraft(Db&,const Text& owner,const Text& chat);
-void consumeDraft(Db&,const Text& owner,const Text& chat,const Text& fork,const Text& submitted);
+void consumeDraft(Db&,const Text& owner,const Text& chat,const Text& fork,const Text& submitted,const Text& answer="");
 Json defaultPreferences();
 Json preferences(Db&,const Text& owner);
 void savePreferences(Db&,const Text& owner,const Json& value);

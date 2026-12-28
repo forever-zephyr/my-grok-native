@@ -39,7 +39,7 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
         if (accounts.isNotEmpty()) TextButton({ vm.panel = "batchProxy" }, enabled = idle) { Text("批量代理") }
         if (accounts.isNotEmpty()) TextButton({ vm.panel = "globalSearch" }, enabled = idle) { Text("全局搜索") }
     }
-    val groups = accounts.map { it.optString("group") }.filter { it.isNotEmpty() }.distinct()
+    val groups = remember(accounts) { accounts.map { it.optString("group") }.filter { it.isNotEmpty() }.distinct() }
     if (groups.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(group.isEmpty(), { group = "" }, { Text("全部分组") }, enabled = idle)
         groups.forEach { FilterChip(group == it, { group = it }, { Text(it) }, enabled = idle) }
@@ -53,7 +53,7 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
     if (accounts.isNotEmpty() && matches.isEmpty()) Text("没有匹配的账号")
     for (p in matches.take(limit)) {
         val selected = p.getString("id") == vm.owner
-        val draft = if (selected && vm.chat.isEmpty()) vm.draft.isNotEmpty() else p.optBoolean("hasDraft")
+        val draft = if (selected && vm.chat.isEmpty()) (vm.draft.isNotEmpty() || vm.manualAnswer.isNotEmpty()) else p.optBoolean("hasDraft")
         val details = if (p.optBoolean("web")) listOfNotNull("官网 · 手动记录", if (draft) "新对话有草稿" else null)
             else listOfNotNull(p.getString("route"), p.getString("model"),
             when {

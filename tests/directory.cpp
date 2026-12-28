@@ -9,7 +9,9 @@ int main(){
     std::remove(db);
     std::atomic_bool stop{false};
     Text fail;
+    int vaultCalls=0;
     Vault vault=[&](bool seal,const Text& id,const Text& bytes)->Text{
+        ++vaultCalls;
         if(seal && id==fail) throw Error{"vault unavailable"};
         if(seal) return id+bytes;
         CHECK(bytes.find(id)==0);
@@ -36,6 +38,9 @@ int main(){
     CHECK(call({{"op","labels"},{"id",a},{"note","bad\nline"}}).contains("error"));
     CHECK(call({{"op","export"},{"config",true}}).dump().find("my-note")==Text::npos);
     Json search={{"op","globalSearch"},{"query","needle"}};
+    stop=true;
+    CHECK(call(search).at("error")=="已停止搜索" && view().at("owner")==b);
+    stop=false;
     auto page=call(search);
     CHECK(page.at("more")==true && page.at("items").size()==30 && page.at("items")[0].at("name")=="B");
     search["page"]=1;page=call(search);
@@ -60,6 +65,8 @@ int main(){
     auto report=call(preview);
     CHECK(report.at("added")==2 && report.at("skipped")==2 && view().at("accounts").size()==2);
     CHECK(report.at("items")[1].at("note")=="note,1");
+    CHECK(report.at("items")[0].at("reason")=="本机已有" && report.at("items")[2].at("reason")=="清单内重名");
+    CHECK(report.at("items")[1].at("location")=="CSV 第 3 行");
     Json apply={{"op","addAccounts"},{"text",csv},{"preview",report.at("items")}};
     apply["preview"][1]["name"]="changed";
     CHECK(call(apply).contains("error") && view().at("accounts").size()==2);
@@ -69,6 +76,13 @@ int main(){
     CHECK(call(apply).contains("error") && view().at("accounts").size()==4);
     preview["text"]=R"([{"name":"新建","type":"api","proxy":"http://localhost:80"}])";
     CHECK(call(preview).at("added")==1);
+    preview["text"]="name,type\n\nok,web\nbad,unknown";
+    CHECK(call(preview).at("error").get<Text>().find("CSV 第 4 行")!=Text::npos);
+    preview["text"]=R"([{"name":"ok"},{"name":"A","name":"B"}])";
+    CHECK(call(preview).at("error").get<Text>().find("JSON 第 2 项")!=Text::npos);
+    preview["text"]=R"([{"name":"ok"},{"note":"do not echo"}])";
+    auto err=call(preview);
+    CHECK(err.at("error").get<Text>().find("JSON 第 2 项")!=Text::npos && err.dump().find("do not echo")==Text::npos);
     for(auto bad:{"name,key\nA,secret","name,type\nx,unknown","name,note\nx,\"unclosed",R"([{"name":"x","key":"invalid"}])"}){
         preview["text"]=bad;CHECK(call(preview).contains("error"));
     }
@@ -82,8 +96,18 @@ int main(){
         CHECK(result.contains("models") && last.key=="key-"+name && last.proxy==proxy && last.proxyAuth==auth);
     };
     Json batch={{"op","batchProxy"},{"ids",{first,second}},{"proxy","socks5h://localhost:8080"},{"confirmed",true}};
+    int prior=vaultCalls;
+    auto dry=batch;
+    dry["op"]="previewProxy";
+    auto routes=call(dry);
+    CHECK(routes.at("changed")==2 && routes.at("unchanged")==0 && vaultCalls==prior);
+    CHECK(routes.dump().find("key-")==Text::npos && routes.dump().find("user:pass")==Text::npos);
+    batch["preview"]=routes;
+    batch["preview"]["items"][0]["from"]="stale";
+    CHECK(call(batch).contains("error") && vaultCalls==prior);
+    batch["preview"]=routes;
     fail=second;
-    CHECK(call(batch).contains("error"));fail="";
+    CHECK(call(batch).contains("error") && vaultCalls>prior);fail="";batch.erase("preview");
     check(first,"first","http://localhost:80","user:pass");
     batch["ids"]={first,b};CHECK(call(batch).contains("error"));
     batch["ids"]={first,first};CHECK(call(batch).contains("error"));
@@ -94,6 +118,9 @@ int main(){
     auto changed=call(batch);
     CHECK(changed.at("owner")==second && changed.dump().find("key-first")==Text::npos);
     check(first,"first","socks5h://localhost:8080","");check(second,"second","socks5h://localhost:8080","");
+    dry["ids"]={first,imported.at("accounts")[2].at("id")};
+    auto mixed=call(dry);
+    CHECK(mixed.at("changed")==1 && mixed.at("unchanged")==1);
     batch["proxy"]="";CHECK(!call(batch).contains("error"));
     check(second,"second","","");
     std::remove(db);

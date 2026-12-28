@@ -51,12 +51,12 @@ Text secret(const char* key,const char* label){
     require(!value.empty(),"缺少凭据，请在终端输入或设置帮助中指定的环境变量");
     return value;
 }
-Text readFile(std::istream& input){
+Text readFile(std::istream& input,size_t limit=MaxFile){
     Text bytes;
     char chunk[8192];
     while(input.read(chunk,sizeof(chunk)) || input.gcount()){
         bytes.append(chunk,input.gcount());
-        require(bytes.size()<=MaxFile,"输入超过 16 MiB");
+        require(bytes.size()<=limit,limit==MaxFile?"输入超过 16 MiB":"账号清单超过 512 KiB");
     }
     require(input.eof() && !input.bad(),"读取失败");
     return bytes;
@@ -88,7 +88,7 @@ void help(){
   代理认证              api/login 可通过 MYGROK_PROXY_AUTH 提供 用户名:密码
   use ID                切换账号
   labels 分组 标签 备注 pin|normal   整理当前账号，空字符串清除对应字段
-  proxy 地址 --confirm ID...   批量修改 Grok API 代理，地址 direct 表示直连
+  proxy 地址 [--confirm] ID...   默认预览，确认后批量修改 Grok API 代理，direct 表示直连
   batch 路径 [--confirm]   预览 CSV 或 JSON 账号清单，确认后仅新增，重名跳过
   search 关键词 [页码]   搜索所有本机账号，每页 30 条，从 1 开始
   models                刷新模型
@@ -235,14 +235,16 @@ int execute(int argc,char** argv){
         j["pinned"]=mode=="pin";
     }else if(cmd=="proxy"){
         auto proxy=next();
-        require(!proxy.empty() && next()=="--confirm","请用 proxy 地址 --confirm ID... 确认批量修改");
-        j["op"]="batchProxy";j["confirmed"]=true;j["proxy"]=proxy=="direct"?"":proxy;
+        require(!detail::trim(proxy).empty(),"请填写代理，直连请用 direct");
+        const bool apply=pos<argc && Text(argv[pos])=="--confirm";
+        if(apply) ++pos;
+        j["op"]=apply?"batchProxy":"previewProxy";j["confirmed"]=apply;j["proxy"]=proxy=="direct"?"":proxy;
         j["ids"]=Json::array();
         while(pos<argc) j["ids"].push_back(next());
     }else if(cmd=="batch"){
         std::ifstream input(next(),std::ios::binary);
         require(bool(input),"无法打开账号清单");
-        j["op"]="previewAccounts";j["text"]=readFile(input);
+        j["op"]="previewAccounts";j["text"]=readFile(input,512*1024);
         if(pos<argc){
             require(next()=="--confirm","请先预览清单，用 --confirm 确认新增");
             auto report=call(j.dump());
@@ -281,8 +283,8 @@ int execute(int argc,char** argv){
             return a.at("recent")>b.at("recent");
         });
         std::cout<<accounts.dump(2)<<'\n';
-    }else if(cmd=="batch" && result.contains("summary")) std::cout<<result.at("summary").get<Text>()<<'\n';
-    else if(cmd=="labels" || cmd=="proxy") std::cout<<"已更新账号设置\n";
+    }else if((cmd=="batch" || cmd=="proxy") && result.contains("summary")) std::cout<<result.at("summary").get<Text>()<<'\n';
+    else if(cmd=="labels") std::cout<<"已更新账号设置\n";
     else if(cmd=="history"){
         std::cout<<result.at("chats").dump(2)<<'\n';
         if(result.value("more",false)) logLine("INFO","下一页使用 history "+std::to_string(result.at("page").get<int>()+2));
