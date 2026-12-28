@@ -220,8 +220,9 @@ class ClientTest {
         ui.waitUntil(15000) { ui.onAllNodesWithText("Older reply").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("复制表格").performScrollTo().assertIsEnabled()
         ui.onNodeWithText("Tea 1").assertExists()
-        ui.onNodeWithText("下一页").performScrollTo().performClick()
-        ui.onNodeWithText("Tea 11").assertExists()
+        ui.onNodeWithText("下一页").performScrollTo().assertIsDisplayed().performClick()
+        ui.onNodeWithText("2 / 2").assertExists()
+        ui.onNodeWithText("Tea 11").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Count").assertExists()
         ui.onNodeWithText("自动换行").performScrollTo().performClick()
         ui.onNodeWithText("横向滚动").assertExists()

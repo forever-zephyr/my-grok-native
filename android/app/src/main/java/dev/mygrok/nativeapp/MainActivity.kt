@@ -481,6 +481,11 @@ class MainActivity : ComponentActivity() {
                         Text(model + if (active.getString("proxy").isBlank()) "  ·  直连 ▾" else "  ·  独立代理 ▾",
                             maxLines=1, overflow=TextOverflow.Ellipsis)
                     }
+                    if (!sending && turns.isNotEmpty() && awayFromEnd) {
+                        TextButton({ scope.launch { list.scrollToItem(end) } }, enabled = idle) {
+                            Text("本页底部 ↓", maxLines = 1)
+                        }
+                    }
                     val review = vm.state.optJSONObject("context")?.optBoolean("review") == true
                     TextButton({vm.panel=if(vm.chat.isEmpty()) "context" else "title"},enabled=idle) {
                         Text(when {
@@ -557,10 +562,6 @@ class MainActivity : ComponentActivity() {
                         }
                         if (sending) item(key = "stream") { Turn(vm, vm.draft, vm.partial.ifEmpty { "正在连接…" }) }
                         item(key = "end") { Spacer(Modifier.height(1.dp)) }
-                    }
-                    if (!sending && awayFromEnd) {
-                        FilledTonalButton({ scope.launch { list.scrollToItem(end) } },
-                            Modifier.align(Alignment.BottomEnd).padding(6.dp)) { Text("本页底部 ↓") }
                     }
                 }
             }

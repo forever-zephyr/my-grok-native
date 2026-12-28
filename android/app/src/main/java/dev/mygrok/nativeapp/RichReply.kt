@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -93,7 +94,7 @@ import org.json.JSONObject
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val scroll = rememberScrollState()
-    var page by remember { mutableIntStateOf(0) }
+    var page by rememberSaveable { mutableIntStateOf(0) }
     val widths = remember(rows, body) {
         List(columns) { col ->
             val units = (0..count).maxOf { row ->
@@ -166,8 +167,8 @@ private fun codeBreaks(text: String): List<Int> = buildList<Int> {
     val content = if (runs.length() == 0) remember(raw) { AnnotatedString(raw) }
         else styled(runs, 0, runs.length(), body)
     val breaks = remember(raw) { codeBreaks(raw) }
-    var page by remember { mutableIntStateOf(0) }
-    var wrap by remember { mutableStateOf(false) }
+    var page by rememberSaveable { mutableIntStateOf(0) }
+    var wrap by rememberSaveable { mutableStateOf(false) }
     val visible = remember(content, page) {
         val end = breaks[page + 1]
         content.subSequence(breaks[page], if (raw[end - 1] == '\n') end - 1 else end)
