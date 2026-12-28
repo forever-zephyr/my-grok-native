@@ -41,7 +41,8 @@ INT_PTR CALLBACK directoryDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
             SetDlgItemTextW(h,911,wide("新增 "+report.at("added").dump()+" 个 · 跳过重名 "+report.at("skipped").dump()+" 个").c_str());
             for(const auto& p:report.at("items")){
                 auto line=wide(Text(p.at("skip")==true?"跳过 · ":"新增 · ")+from(p,"name")+" · "+from(p,"type")+
-                               " · "+from(p,"model")+"  "+from(p,"group")+"  "+from(p,"proxy"));
+                               " · "+from(p,"model")+"  "+from(p,"group")+"  "+from(p,"proxy")+
+                               "  "+from(p,"tags")+"  "+from(p,"note"));
                 SendDlgItemMessageW(h,912,LB_ADDSTRING,0,(LPARAM)line.c_str());
             }
             SendDlgItemMessageW(h,912,LB_SETHORIZONTALEXTENT,px(5000),0);
@@ -53,6 +54,19 @@ INT_PTR CALLBACK directoryDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
     if(m!=WM_COMMAND) return FALSE;
     auto id=LOWORD(wp);
     if(id==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}
+    if(id==902){
+        wchar_t path[32768]{};
+        OPENFILENAMEW picker{sizeof(picker)};
+        picker.hwndOwner=h;
+        picker.lpstrFilter=L"UTF-8 账号清单\0*.csv;*.json;*.txt\0\0";
+        picker.lpstrFile=path;picker.nMaxFile=32768;
+        picker.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_FILEMUSTEXIST;
+        if(GetOpenFileNameW(&picker)){
+            cmd["sourcePath"]=utf8(path);
+            EndDialog(h,IDOK);
+        }
+        return TRUE;
+    }
     if(id==893 || id==894){SendDlgItemMessageW(h,891,LB_SETSEL,id==893,-1);return TRUE;}
     if(id!=IDOK) return FALSE;
     if(op=="labels"){
@@ -107,6 +121,9 @@ void manageAccounts(){
     const auto op=from(cmd,"op");
     if(op=="globalSearch"){begin(std::move(cmd));return;}
     int dialog=op=="labels"?880:op=="batchProxy"?890:900;
-    if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(dialog),win,directoryDialog,(LPARAM)&cmd)==IDOK)
-        begin(std::move(cmd));
+    if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(dialog),win,directoryDialog,(LPARAM)&cmd)==IDOK){
+        auto file=wide(from(cmd,"sourcePath"));
+        cmd.erase("sourcePath");
+        begin(std::move(cmd),file);
+    }
 }

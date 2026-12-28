@@ -471,7 +471,16 @@ class ClientTest {
             Assert.assertEquals("a", client.state.getJSONObject("target").getString("side"))
             client.panel = "accounts"
         }
+        val listFile = ui.activity.cacheDir.resolve("list-test.csv")
+        try {
+            val contentsCsv = "name,type,group\n个人,web,日常"
+            listFile.writeText(contentsCsv)
+            Assert.assertEquals(contentsCsv, listFile.inputStream().use { readAccountList(it) })
+            Assert.assertTrue(runCatching { readAccountList(ByteArray(512 * 1024 + 1).inputStream()) }.isFailure)
+            Assert.assertTrue(runCatching { readAccountList(byteArrayOf(-1).inputStream()) }.isFailure)
+        } finally { listFile.delete() }
         ui.onNodeWithText("批量导入").performScrollTo().performClick()
+        ui.onNodeWithText("选择 CSV 或 JSON 文件").assertIsEnabled()
         ui.onNodeWithText("账号清单").performTextInput("name,type,group\nExtra,api,Mobile\nTesting,api,Mobile")
         ui.onNodeWithText("预览清单").performScrollTo().performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("确认新增").fetchSemanticsNodes().isNotEmpty() }

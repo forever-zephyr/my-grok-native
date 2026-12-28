@@ -1,5 +1,7 @@
 package dev.mygrok.nativeapp
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -8,8 +10,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -101,28 +104,56 @@ private fun JSONObject.isApi() = !optBoolean("web") && !optBoolean("local") && !
         dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
 }
 
+internal fun readAccountList(input: InputStream): String {
+    val bytes = ByteArrayOutputStream()
+    val block = ByteArray(8192)
+    while (true) {
+        val n = input.read(block)
+        if (n < 0) break
+        require(n > 0 && bytes.size() + n <= 512 * 1024)
+        bytes.write(block, 0, n)
+    }
+    return bytes.toByteArray().decodeToString(throwOnInvalidSequence = true)
+}
+
 @Composable internal fun BatchImport(vm: Client, idle: Boolean) {
     var text by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<JSONObject?>(null) }
+    var fileText by remember { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) {
+            val cmd = command("previewAccounts")
+            preview = null
+            fileText = null
+            vm.execute(cmd, uri, onPreview = {
+                fileText = cmd.getString("text")
+                preview = it
+            })
+        }
+    }
     Text("批量导入账号", style = MaterialTheme.typography.headlineSmall)
     Text("粘贴 CSV 或 JSON 数组。type 可填 web、api、local，默认 web。重名跳过，不覆盖已有账号。请勿粘贴凭据。")
     Text("name,type,model,proxy,group,tags,note", style = MaterialTheme.typography.bodySmall)
-    OutlinedTextField(text, { text = it; preview = null }, Modifier.fillMaxWidth(), minLines = 3, maxLines = 7,
+    TextButton({ picker.launch(arrayOf("*/*")) }, enabled = idle) { Text("选择 CSV 或 JSON 文件") }
+    if (fileText != null) {
+        Text("正在预览文件内容 · UTF-8")
+        TextButton({ fileText = null; preview = null }, enabled = idle) { Text("返回粘贴") }
+    } else OutlinedTextField(text, { text = it; preview = null }, Modifier.fillMaxWidth(), minLines = 3, maxLines = 7,
         enabled = idle, label = { Text("账号清单") }, placeholder = { Text("name,type,group\n个人,web,日常") })
     Row {
-        Button({ vm.execute(command("previewAccounts").put("text", text), onPreview = { preview = it }) },
+        if (fileText == null) Button({ vm.execute(command("previewAccounts").put("text", text), onPreview = { preview = it }) },
             enabled = idle && text.isNotBlank()) { Text("预览清单") }
         TextButton({ vm.panel = "accounts" }, enabled = idle) { Text("返回账号") }
     }
     preview?.let { report ->
         Text("新增 ${report.getInt("added")} 个 · 跳过重名 ${report.getInt("skipped")} 个")
         val items = report.getJSONArray("items")
-        Button({ vm.execute(vm.directoryCommand("addAccounts").put("text", text).put("preview", items)) },
+        Button({ vm.execute(vm.directoryCommand("addAccounts").put("text", fileText ?: text).put("preview", items)) },
             enabled = idle && report.getInt("added") > 0) { Text("确认新增") }
         for (p in items.rows()) {
             val status = if (p.getBoolean("skip")) "跳过" else "新增"
             Text(listOf(status, p.getString("name"), p.getString("type"), p.getString("model"),
-                p.getString("group"), p.getString("proxy")).filter(String::isNotEmpty).joinToString(" · "))
+                p.getString("group"), p.getString("proxy"), p.getString("tags"), p.getString("note")).filter(String::isNotEmpty).joinToString(" · "))
         }
     }
 }

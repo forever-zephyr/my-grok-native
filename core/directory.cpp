@@ -135,9 +135,10 @@ Json importAccounts(Db& d,const Json& j,bool apply){
         require(type=="api" || p.proxy.empty(),"只有 API 账号可填写代理");
         require(type!="web" || model=="grok-web","官网记录请留空模型或填写 grok-web");
         auto group=label(row,"group",96);
-        label(row,"tags",192);label(row,"note",512);
+        auto tags=label(row,"tags",192),note=label(row,"note",512);
         bool duplicate=!names.insert(p.name).second || Query(d,"SELECT 1 FROM profiles WHERE name=?",{p.name}).next();
-        preview.push_back({{"name",p.name},{"type",type},{"model",model},{"proxy",p.proxy},{"group",group},{"skip",duplicate}});
+        preview.push_back({{"name",p.name},{"type",type},{"model",model},{"proxy",p.proxy},{"group",group},
+                           {"tags",tags},{"note",note},{"skip",duplicate}});
         if(duplicate) continue;
         ++added;
         if(!apply) continue;

@@ -673,6 +673,16 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
                 PostMessageW(win,Finished,0,0);
                 return;
             }
+            if(operation=="previewAccounts" && !file.empty()){
+                std::ifstream input(file,std::ios::binary);
+                Text bytes(512*1024+1,'\0');
+                input.read(bytes.data(),std::streamsize(bytes.size()));
+                if(!input.eof() || input.bad()) throw Error{"无法读取清单，请选择不超过 512 KiB 的 UTF-8 文件"};
+                bytes.resize(size_t(input.gcount()));
+                if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),int(bytes.size()),nullptr,0))
+                    throw Error{"请使用非空 UTF-8 账号清单"};
+                cmd["text"]=std::move(bytes);
+            }
             Text raw=cmd.dump();
             if(operation=="import"){
                 if(fs::file_size(file)>MaxFile) throw Error{"文件超过 16 MiB"};
@@ -2363,9 +2373,13 @@ int launch(HINSTANCE instance,int show){
         begin(std::move(batch));
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && value(Status)=="已更新所选 API 账号的代理";
-        begin({{"op","previewAccounts"},{"text","name,type\nPackaged,web"}});
+        fs::path accountList=Wide(db)+L".csv";
+        writeBackup(accountList,Text("name,type,note\r\nPackaged,web,批量导入"));
+        begin(directoryCommand("previewAccounts"),accountList);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
-        saved=saved && from(state.at("accounts").back(),"name")=="Packaged";
+        DeleteFileW(accountList.c_str());
+        saved=saved && from(state.at("accounts").back(),"name")=="Packaged" &&
+              from(state.at("accounts").back(),"note")=="批量导入";
         begin({{"op","globalSearch"},{"query","offline question"}});
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && isWeb() && state.contains("target") && !from(state,"webLink").empty();

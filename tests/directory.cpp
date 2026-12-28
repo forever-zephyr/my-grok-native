@@ -59,6 +59,7 @@ int main(){
     Json preview={{"op","previewAccounts"},{"text",csv}};
     auto report=call(preview);
     CHECK(report.at("added")==2 && report.at("skipped")==2 && view().at("accounts").size()==2);
+    CHECK(report.at("items")[1].at("note")=="note,1");
     Json apply={{"op","addAccounts"},{"text",csv},{"preview",report.at("items")}};
     apply["preview"][1]["name"]="changed";
     CHECK(call(apply).contains("error") && view().at("accounts").size()==2);

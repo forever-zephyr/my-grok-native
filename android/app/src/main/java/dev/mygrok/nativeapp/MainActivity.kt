@@ -294,6 +294,10 @@ class Client(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 val result = withContext(storage) {
+                    if (op == "previewAccounts" && uri != null) {
+                        val text = checkNotNull(resolver.openInputStream(uri)).use { readAccountList(it) }
+                        cmd.put("text", text)
+                    }
                     if (op == "syncHistory") {
                         return@withContext checkNotNull(resolver.openFileDescriptor(checkNotNull(uri), "r")).use { file ->
                             val response = bridge.syncHistory(path, cmd.getString("owner").encodeToByteArray(),
@@ -407,6 +411,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (_: Exception) {
                 error = if (op == "syncHistory") "无法读取历史，请先将导出文件下载到本机"
+                    else if (op == "previewAccounts") "无法读取清单，请选择不超过 512 KiB 的 UTF-8 文件"
                     else "操作失败，请检查文件权限、格式和大小（最多 16 MiB）"
             } finally {
                 partial = ""

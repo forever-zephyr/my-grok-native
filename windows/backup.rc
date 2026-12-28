@@ -319,6 +319,7 @@ BEGIN
     LTEXT "粘贴 CSV 或 JSON 数组，重名跳过。type 支持 web（默认）、api、local。请勿粘贴凭据。",-1,12,10,366,30
     LTEXT "name,type,model,proxy,group,tags,note",-1,12,45,366,16
     EDITTEXT 901,12,65,366,128,ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL
+    PUSHBUTTON "选择文件…",902,12,208,100,23
     DEFPUSHBUTTON "预览清单",IDOK,209,208,82,23
     PUSHBUTTON "取消",IDCANCEL,299,208,79,23
 END
