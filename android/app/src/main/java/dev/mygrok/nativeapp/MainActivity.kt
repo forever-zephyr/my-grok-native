@@ -4,6 +4,7 @@
 package dev.mygrok.nativeapp
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -139,6 +140,11 @@ class Client(app: Application) : AndroidViewModel(app) {
     var panel by mutableStateOf("")
     var editing by mutableStateOf<JSONObject?>(null)
     var manualAnswer by mutableStateOf("")
+    var incoming by mutableStateOf("")
+    fun editLocal(p: JSONObject? = null) {
+        editing = p
+        panel = "localEdit"
+    }
     fun editWeb(p: JSONObject? = null) {
         editing = p
         panel = "webEdit"
@@ -335,7 +341,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                     else -> {
                         val accountChanged = owner != result.optString("owner") ||
                             (op == "logout" && cmd.optString("owner") == owner)
-                        if (accountChanged || (op == "save" && cmd.optString("owner") == owner)) {
+                        if (accountChanged || ((op == "save" || op == "saveLocal") && cmd.optString("owner") == owner)) {
                             models = emptyList()
                             usage = JSONObject()
                         }
@@ -375,6 +381,22 @@ class Client(app: Application) : AndroidViewModel(app) {
 class MainActivity : ComponentActivity() {
     private val client by viewModels<Client>()
 
+    private fun receiveShare(source: Intent) {
+        if (source.action != Intent.ACTION_SEND || source.type != "text/plain") return
+        val text = runCatching { source.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() }.getOrNull()
+        setIntent(Intent(this, MainActivity::class.java))
+        if (text.isNullOrBlank() || text.length > 1048576 || text.encodeToByteArray().size > 1048576 || '\u0000' in text) {
+            client.error = "请选择有效的纯文本，最多 1 MiB。"
+        } else if (client.incoming.isNotEmpty()) {
+            client.error = "请先处理上一条分享，再分享新内容。"
+        } else client.incoming = text
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receiveShare(intent)
+    }
+
     override fun onStop() {
         client.flushDraft()
         super.onStop()
@@ -382,6 +404,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) receiveShare(intent)
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
@@ -402,6 +425,7 @@ class MainActivity : ComponentActivity() {
     val focus = remember { FocusRequester() }
     val active = vm.current
     val web = active?.optBoolean("web") == true
+    val local = active?.optBoolean("local") == true
     val idle = vm.busy.isEmpty()
     fun handleFile(uri: Uri?) {
         val task = vm.pendingFile
@@ -479,6 +503,13 @@ class MainActivity : ComponentActivity() {
         }
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp)) {
+            if (vm.incoming.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("收到分享的文本", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                    TextButton({ vm.panel = "share" }, enabled = idle) { Text("查看分享") }
+                    TextButton({ vm.incoming = "" }, enabled = idle) { Text("忽略") }
+                }
+            }
             if (active != null) {
                 val model = vm.state.optString("model").ifBlank { active.getString("model") }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -541,7 +572,10 @@ class MainActivity : ComponentActivity() {
                         Text("使用个人 Grok API Key，按 API 单独计费。可为每个账号设置不同代理。")
                         Spacer(Modifier.height(16.dp))
                         Button({vm.edit(active)}, enabled = idle) { Text(if (active == null) "添加账号" else "补填 API Key") }
-                        if (active == null) WebEntry(vm, idle)
+                        if (active == null) {
+                            WebEntry(vm, idle)
+                            LocalEntry(vm, idle)
+                        }
                         if (active == null) TextButton({vm.exportScope="import"}, enabled = idle) { Text("导入备份") }
                     } else if (vm.draft.isEmpty() && vm.files.isEmpty() && vm.chat.isEmpty()) {
                         Text("选择一个开场，补充内容后再发送。", style = MaterialTheme.typography.bodyMedium)
@@ -580,7 +614,7 @@ class MainActivity : ComponentActivity() {
                 Text("将创建新分支，原对话保留", Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
                 TextButton(vm::cancelFork,enabled=idle){Text("取消分支")}
             }
-            if(active?.optBoolean("ready")==true && !sending) ComposerTools(vm)
+            if(active?.optBoolean("ready")==true && !local && !sending) ComposerTools(vm)
             Row(Modifier.padding(vertical = 6.dp),verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(vm.input,{vm.changeInput(it)},Modifier.weight(1f).focusRequester(focus),
                     enabled=idle && active!=null,
@@ -599,6 +633,8 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.fillMaxWidth().verticalScroll(panelScroll).padding(horizontal=20.dp).imePadding(),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 when(vm.panel) {
+                    "share" -> IncomingText(vm, idle)
+                    "localEdit" -> LocalEditor(vm, idle)
                     "webEdit" -> WebEditor(vm, idle)
                     "record" -> RecordAnswer(vm, idle)
                     "tools" -> ToolSheet(vm)
@@ -618,6 +654,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         val context = vm.state.getJSONObject("context")
+                        if (web) WebShortcut(vm, idle)
                         if (!web) FilledTonalButton({ vm.panel = "context" }, enabled = idle) {
                             Text(if (context.getBoolean("review")) "核对导入的提示词"
                                  else "系统提示词与历史 · ${context.getInt("rounds")} 轮")
@@ -644,7 +681,7 @@ class MainActivity : ComponentActivity() {
                         if (active != null) Row(Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton({ vm.panel = "preferences" }, enabled = idle) { Text("外观与快捷开场") }
-                            if (!web) FilledTonalButton({ vm.loadUsage() }, enabled = idle) { Text("用量统计") }
+                            if (!web && !local) FilledTonalButton({ vm.loadUsage() }, enabled = idle) { Text("用量统计") }
                         }
                         AccountList(vm, idle)
                         Text("支持 Native JSON 和旧版 My Grok ZIP。保留问答版本，可选恢复旧附件。",style=MaterialTheme.typography.bodySmall)
@@ -686,7 +723,7 @@ class MainActivity : ComponentActivity() {
         val retry = vm.retry
         val sendingAgain = retry?.optString("op") == "send"
         AlertDialog(onDismissRequest = vm::dismissFailure, text = {
-            Text(vm.error + if (sendingAgain) "\n\n上次请求可能已计费。重新发送会发起新请求，可能再次计费。" else "")
+            Text(vm.error + if (sendingAgain && !local) "\n\n上次请求可能已计费。重新发送会发起新请求，可能再次计费。" else "")
         }, confirmButton = {
             if (retry == null) TextButton(vm::dismissFailure) { Text("知道了") }
             else TextButton(vm::retryRequest, enabled = idle) { Text(if (sendingAgain) "重新发送" else "重试获取模型") }

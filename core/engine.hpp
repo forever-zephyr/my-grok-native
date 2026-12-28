@@ -12,7 +12,7 @@ using Sink = std::function<void(const Text&)>;
 using Vault = std::function<Text(bool seal, const Text& account, const Text& bytes)>;
 struct Request {
     Text key, proxy, body, proxyAuth;
-    bool models = false;
+    bool models = false, local = false;
     Text mime,filename,removeId;
     const Text* file=nullptr; // Borrowed only for the synchronous multipart request.
 };

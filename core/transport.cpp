@@ -63,11 +63,16 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
         headers.release();
         headers.reset(next);
     };
-    add("Authorization: Bearer "+request.key);
+    // The local transport has one fixed loopback origin. It can never carry credentials or uploads.
+    if(request.local){
+        if(!request.key.empty() || !request.proxy.empty() || !request.proxyAuth.empty() || request.file || !request.removeId.empty())
+            throw Error{"本机请求不能携带密钥、代理或附件"};
+    }else add("Authorization: Bearer "+request.key);
     const bool deleting=!request.removeId.empty();
     const bool chat=!request.models && !request.file && !deleting;
     Text endpoint="https://api.grok.com/v1/";
-    if(deleting) {
+    if(request.local) endpoint=request.models?"http://127.0.0.1:8080/v1/models":"http://127.0.0.1:8080/v1/chat/completions";
+    else if(deleting) {
         if(request.removeId.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")!=Text::npos)
             throw Error{"无效的文件标识"};
         endpoint+="files/"+request.removeId;
@@ -75,15 +80,17 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
     if(chat) add("Content-Type: application/json");
     add(chat?"Accept: text/event-stream":"Accept: application/json");
     ok(curl_easy_setopt(h,CURLOPT_URL,endpoint.c_str()));
-    ok(curl_easy_setopt(h,CURLOPT_PROTOCOLS_STR,"https"));
+    ok(curl_easy_setopt(h,CURLOPT_PROTOCOLS_STR,request.local?"http":"https"));
     ok(curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L));
     ok(curl_easy_setopt(h,CURLOPT_SSL_VERIFYPEER,1L));
     ok(curl_easy_setopt(h,CURLOPT_SSL_VERIFYHOST,2L));
     ok(curl_easy_setopt(h,CURLOPT_SSLVERSION,long(CURL_SSLVERSION_TLSv1_2)));
 #ifdef __ANDROID__
-    static Text roots=trustRoots();
-    curl_blob data{roots.data(),roots.size(),CURL_BLOB_NOCOPY};
-    ok(curl_easy_setopt(h,CURLOPT_CAINFO_BLOB,&data));
+    if(!request.local){
+        static Text roots=trustRoots();
+        curl_blob data{roots.data(),roots.size(),CURL_BLOB_NOCOPY};
+        ok(curl_easy_setopt(h,CURLOPT_CAINFO_BLOB,&data));
+    }
 #endif
     ok(curl_easy_setopt(h,CURLOPT_PROXY,request.proxy.c_str()));
     ok(curl_easy_setopt(h,CURLOPT_NOPROXY,""));
@@ -128,6 +135,11 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
     if(call.failure) std::rethrow_exception(call.failure);
     long code=0;
     curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);
+    if(request.local){
+        if(rc==CURLE_COULDNT_CONNECT) throw Error{"无法连接本机模型，请确认 llama-server 正在 127.0.0.1:8080 运行"};
+        if(code!=200 || rc!=CURLE_OK) throw Error{"本机请求失败，请检查服务、模型名称和上下文长度"};
+        return;
+    }
     if(!request.proxy.empty()){
         long tunnel=0;
         curl_easy_getinfo(h,CURLINFO_HTTP_CONNECTCODE,&tunnel);

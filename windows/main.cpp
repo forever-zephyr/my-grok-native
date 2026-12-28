@@ -47,6 +47,7 @@ std::set<Text> enabledTools;
 void stopSpeech();
 const Json& current();
 bool isWeb(){return current().value("web",false);}
+bool isLocal(){return current().value("local",false);}
 Text pending, selectedVersionTurn;
 Json completed;
 int dpi=96;
@@ -168,10 +169,15 @@ void showStarters(){
                    GetWindowTextLengthW(controls[Draft])==0;
     for(int id:{Explain,Polish,Plan}) EnableWindow(controls[id],available);
 }
+void webButton(){
+    bool linked=!from(state,"webLink").empty();
+    bool copy=GetWindowTextLengthW(controls[Draft])!=0;
+    set(WebOpen,linked?(copy?"复制并继续官网对话":"继续官网对话"):(copy?"复制提问并打开官网":"打开 Grok 官网"));
+}
 void draftChanged(){
     if(restoring || busy || from(state,"owner").empty()) return;
     draftDirty=true;
-    if(isWeb()) set(WebOpen,GetWindowTextLengthW(controls[Draft])?"复制提问并打开官网":"打开 Grok 官网");
+    if(isWeb()) webButton();
     SetTimer(win,4,500,nullptr);
     showStarters();
 }
@@ -339,13 +345,21 @@ void layout(){
         }
         if(web){
             set(Send,"记回复");
-            set(WebOpen,GetWindowTextLengthW(controls[Draft])?"复制提问并打开官网":"打开 Grok 官网");
-            for(int id:{Attach,ToolsButton,Versions,EditTurn,Regenerate,ChatSettings,UsageButton})
+            webButton();
+            set(ChatSettings,"官网链接…");
+            EnableWindow(controls[ChatSettings],!busy && !from(state,"chat").empty());
+            for(int id:{Attach,ToolsButton,Versions,EditTurn,Regenerate,UsageButton})
                 ShowWindow(controls[id],SW_HIDE);
             place(Accounts,14,16,248,320);
-            place(NewChat,14,101,248,36);
+            place(NewChat,14,101,120,36);
             place(Dictate,x,h-231,83,32);place(ReadAloud,x+89,h-231,83,32);
             place(TurnList,x,h-189,right-146,250);
+        }
+        if(isLocal()){
+            for(int id:{Attach,ToolsButton,UsageButton}) ShowWindow(controls[id],SW_HIDE);
+            place(Accounts,14,16,248,320);
+            place(Dictate,x,h-231,83,32);place(ReadAloud,x+89,h-231,83,32);
+            place(Versions,x+178,h-231,100,32);
         }
     }
 }
@@ -462,7 +476,7 @@ void render(){
             }
             append(label+"\r\n","label");
         };
-        heading("q","我");append(from(t,"q")+"\r\n\r\n");heading("a",isWeb()?"回复 · 手动记录":"Grok");
+        heading("q","我");append(from(t,"q")+"\r\n\r\n");heading("a",isWeb()?"回复 · 手动记录":isLocal()?"本机模型":"Grok");
         if(t.contains("spans")){
             int number=0;
             for(const auto& run:t.at("spans")){
@@ -575,7 +589,7 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
         set(Send,"停止");
         if(state.at("turns").empty()){set(Log,"");appearance.prepare(controls[Log]);}
         following=true;
-        append("我\r\n"+from(cmd,"text")+"\r\n\r\nGrok\r\n");
+        append("我\r\n"+from(cmd,"text")+(isLocal()?"\r\n\r\n本机模型\r\n":"\r\n\r\nGrok\r\n"));
         followStream(state.value("follow",true));
     }
     if(operation=="models") set(ModelList,"停止");
@@ -742,6 +756,7 @@ void finish(){
         }
         state=std::move(completed);settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();
         set(Status,operation=="import"?"已追加导入。API 账号请核对代理并补填密钥":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   普通发送继续最新对话");
+        if(isLocal()) set(Status,"本机模型 · 仅文字 · 127.0.0.1:8080 · 请确认端口由可信服务使用");
         if(isWeb()) set(Status,"官网模式 · Ctrl + Enter 记录回复 · Ctrl + N 新对话 · 仅本机保存");
         if(operation=="find") set(Status,"F3 查找更早结果   ·   Shift + F3 查找较新结果   ·   Ctrl + F 重新查找");
         if(operation=="deleteTurn") set(Status,"已删除本轮问答，其他轮次保留");
@@ -759,7 +774,7 @@ void finish(){
     }
     if(retry){
         const bool sending=operation=="send";
-        auto prompt=wide(value(Status))+(sending?
+        auto prompt=wide(value(Status))+(sending && isLocal()?L"\n\n要重新请求本机模型吗？":sending?
             L"\n\n上次请求可能已计费。重新发送会发起新请求，可能再次计费。\n要重新发送吗？":
             L"\n\n是否重新获取模型列表？");
         if(MessageBoxW(win,prompt.c_str(),L"My Grok",MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)==IDYES)
@@ -1368,6 +1383,62 @@ INT_PTR CALLBACK preferencesDialog(HWND dialog,UINT m,WPARAM wp,LPARAM lp){
     return TRUE;
 }
 
+INT_PTR CALLBACK localDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_INITDIALOG){
+        SetWindowLongPtrW(h,DWLP_USER,lp);
+        auto& cmd=*reinterpret_cast<Json*>(lp);
+        SendDlgItemMessageW(h,841,EM_SETLIMITTEXT,96,0);
+        SendDlgItemMessageW(h,842,EM_SETLIMITTEXT,128,0);
+        SetDlgItemTextW(h,841,wide(from(cmd,"name")).c_str());
+        SetDlgItemTextW(h,842,wide(from(cmd,"model")).c_str());
+        ShowWindow(GetDlgItem(h,843),from(cmd,"owner").empty()?SW_HIDE:SW_SHOW);
+        if(smoke) PostMessageW(h,WM_COMMAND,IDOK,0);
+        return TRUE;
+    }
+    if(m!=WM_COMMAND) return FALSE;
+    if(LOWORD(wp)==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}
+    if(LOWORD(wp)==843){
+        if(MessageBoxW(h,L"删除这项配置及全部本机对话？模型文件会保留。",L"My Grok",
+                       MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES) EndDialog(h,843);
+        return TRUE;
+    }
+    if(LOWORD(wp)!=IDOK) return FALSE;
+    wchar_t name[97]{},model[129]{};
+    GetDlgItemTextW(h,841,name,97);GetDlgItemTextW(h,842,model,129);
+    auto& cmd=*reinterpret_cast<Json*>(GetWindowLongPtrW(h,DWLP_USER));
+    cmd["name"]=utf8(name);cmd["model"]=utf8(model);
+    EndDialog(h,IDOK);
+    return TRUE;
+}
+void editLocal(bool existing){
+    stopSpeech();
+    Json cmd={{"op","saveLocal"},{"owner",existing?from(state,"owner"):""},
+              {"chat",existing?from(state,"chat"):""},{"name",existing?from(current(),"name"):"本机模型"},
+              {"model",existing?from(current(),"model"):"local"}};
+    auto choice=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(840),win,localDialog,(LPARAM)&cmd);
+    if(choice==843 && existing) begin({{"op","deleteAccount"},{"owner",from(state,"owner")}});
+    if(choice==IDOK && (existing || confirmSwitch(from(cmd,"name")))) begin(std::move(cmd));
+}
+INT_PTR CALLBACK webLinkDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_INITDIALOG){
+        SetWindowLongPtrW(h,DWLP_USER,lp);
+        SendDlgItemMessageW(h,851,EM_SETLIMITTEXT,256,0);
+        SetDlgItemTextW(h,851,wide(*reinterpret_cast<Text*>(lp)).c_str());
+        if(smoke){
+            SetDlgItemTextW(h,851,L"https://grok.com/c/00000000-0000-4000-a000-000000000000");
+            PostMessageW(h,WM_COMMAND,IDOK,0);
+        }
+        return TRUE;
+    }
+    if(m!=WM_COMMAND) return FALSE;
+    if(LOWORD(wp)==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}
+    if(LOWORD(wp)!=IDOK) return FALSE;
+    wchar_t link[257]{};
+    GetDlgItemTextW(h,851,link,257);
+    *reinterpret_cast<Text*>(GetWindowLongPtrW(h,DWLP_USER))=utf8(link);
+    EndDialog(h,IDOK);
+    return TRUE;
+}
 INT_PTR CALLBACK webProfileDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_INITDIALOG){
         SetWindowLongPtrW(h,DWLP_USER,lp);
@@ -1527,7 +1598,7 @@ void action(int id,int code){
         break;
     }
     case UsageButton:
-        if(!owner.empty() && !isWeb()) begin({{"op","usage"},{"owner",owner}});
+        if(!owner.empty() && !isWeb() && !isLocal()) begin({{"op","usage"},{"owner",owner}});
         break;
     case Bookmarks:case Outline:loadIndex(id==Bookmarks);break;
     case MoreTurn:turnMenu();break;
@@ -1587,11 +1658,13 @@ void action(int id,int code){
         HMENU popup=CreatePopupMenu();
         AppendMenuW(popup,MF_STRING,1,L"添加 API 账号…");
         AppendMenuW(popup,MF_STRING,2,L"官网模式 · 无需 API Key…");
+        AppendMenuW(popup,MF_STRING,3,L"本机模型 · llama.cpp…");
         RECT r{};GetWindowRect(controls[Add],&r);
         auto choice=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_NONOTIFY,r.left,r.bottom,0,win,nullptr);
         DestroyMenu(popup);
         if(choice==1) editor(false);
         if(choice==2) editWeb(false);
+        if(choice==3) editLocal(false);
         break;
     }
     case WebOpen:{
@@ -1602,12 +1675,14 @@ void action(int id,int code){
             set(Status,"无法复制提问，请手动复制。");break;
         }
         saveWhenIdle();
-        auto result=ShellExecuteW(win,L"open",L"https://grok.com/",nullptr,nullptr,SW_SHOWNORMAL);
+        auto link=from(state,"webLink");
+        auto target=wide(link.empty()?"https://grok.com/":link);
+        auto result=ShellExecuteW(win,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
         if(reinterpret_cast<INT_PTR>(result)<=32) set(Status,"无法打开浏览器，请手动访问 https://grok.com/。");
         else set(Status,question.empty()?"已打开官网":"提问已复制，请在官网粘贴并发送。");
         break;
     }
-    case Edit:if(isWeb()) editWeb(true);else editor(true);break;
+    case Edit:if(isWeb()) editWeb(true);else if(isLocal()) editLocal(true);else editor(true);break;
     case Back:settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();set(Status,"");break;
     case Fetch:case Save:{
         if(value(Key).empty() && (editing.empty() || !current().value("ready",false))){set(Status,"请填写 API Key");return;}
@@ -1718,7 +1793,14 @@ void action(int id,int code){
         break;
     }
     case ChatSettings:{
-        if(owner.empty() || isWeb()) break;
+        if(owner.empty()) break;
+        if(isWeb()){
+            if(chat.empty()) break;
+            Text link=from(state,"webLink");
+            if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(850),win,webLinkDialog,(LPARAM)&link)==IDOK)
+                begin({{"op","linkWeb"},{"owner",owner},{"chat",chat},{"link",link}});
+            break;
+        }
         auto value=state.at("context");
         if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(600),win,contextDialog,(LPARAM)&value)==IDOK){
             auto cmd=pageCommand("context");
@@ -2065,6 +2147,13 @@ int launch(HINSTANCE instance,int show){
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && isWeb() && state.at("turns").size()==1 && value(Draft).empty() &&
               value(Log).find("官网回答")!=Text::npos && manualAnswer.empty();
+        action(ChatSettings,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && !from(state,"webLink").empty() && value(WebOpen)=="继续官网对话";
+        editLocal(false);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && isLocal() && from(current(),"model")=="local" && value(Header)=="本机" &&
+              from(state,"webLink").empty() && value(Send)=="发送";
         auto data=run(path,R"({"op":"export"})",protect,{},stop);
         DeleteFileW(db);
         DestroyWindow(win);DeleteObject(font);

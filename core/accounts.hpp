@@ -55,7 +55,7 @@ inline Json fetchModels(Request& req,const Transport& send,const std::atomic_boo
         auto id=field(item,"id",128);
         if(id.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos) ids.insert(id);
     }
-    require(!ids.empty(),"没有可用模型，请核对 API 权限");
-    return {{"models",ids},{"route",routeName(req.proxy)},{"elapsedMs",ms}};
+    require(!ids.empty(),req.local?"没有可用模型，请检查 llama-server 的 --alias":"没有可用模型，请核对 API 权限");
+    return {{"models",ids},{"route",req.local?"本机":routeName(req.proxy)},{"elapsedMs",ms}};
 }
 }

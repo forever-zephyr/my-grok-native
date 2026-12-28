@@ -360,5 +360,40 @@ class ClientTest {
         }
         ui.onNodeWithText("发送").assertDoesNotExist()
         ui.onNodeWithText("重新生成").assertDoesNotExist()
+
+        val url = "https://grok.com/c/00000000-0000-4000-a000-000000000000"
+        ui.onNodeWithText("对话设置").performClick()
+        ui.onNodeWithText("官网对话链接").performScrollTo().performTextInput(url)
+        ui.onNodeWithText("保存快捷入口").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.state.optString("webLink") == url }
+        ui.onNodeWithText("继续官网对话").assertExists()
+        fun share(text: String) {
+            ui.runOnIdle {
+                ui.activity.startActivity(android.content.Intent(ui.activity, MainActivity::class.java)
+                    .setAction(android.content.Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(android.content.Intent.EXTRA_TEXT, text))
+            }
+            ui.waitUntil(15000) { client.incoming == text }
+            ui.onNodeWithText("查看分享").performClick()
+        }
+        share("shared question")
+        ui.runOnIdle { Assert.assertEquals("", client.draft) }
+        ui.onNodeWithText("追加到提问草稿").performScrollTo().performClick()
+        share("shared answer")
+        ui.onNodeWithText("追加到待保存的回复").performScrollTo().performClick()
+        ui.runOnIdle {
+            Assert.assertEquals("shared question", client.draft)
+            Assert.assertEquals("shared answer", client.manualAnswer)
+            Assert.assertEquals(1, client.state.getJSONArray("turns").length())
+        }
+        ui.onNodeWithText("保存问答").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.state.getJSONArray("turns").length() == 2 }
+        ui.runOnIdle { client.panel = "accounts" }
+        ui.onNodeWithText("本机模型 · llama.cpp").performScrollTo().performClick()
+        ui.onNodeWithText("保存本机模型").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.current?.optBoolean("local") == true }
+        ui.onNodeWithText("local  ·  本机 ▾").assertExists()
+        ui.onNodeWithText("联网与工具").assertDoesNotExist()
+        ui.onNodeWithText("发送").assertIsNotEnabled()
     }
 }

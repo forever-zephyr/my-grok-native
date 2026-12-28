@@ -38,11 +38,23 @@ int main(){
     CHECK(exec({{"op","usage"},{"owner",owner}}).at("summary").at("replies")==0);
     auto md=exec({{"op","transcript"},{"owner",owner},{"chat",chat}}).at("markdown").get<Text>();
     CHECK(md.find("手动记录")!=Text::npos && md.find("second")!=Text::npos);
+    Text url="https://grok.com/c/11111111-aaaa-4444-bbbb-111111111111";
+    Json link={{"op","linkWeb"},{"owner",owner},{"chat",chat},{"link",url}};
+    CHECK(exec(link).at("webLink")==url);
+    for(auto bad:{url+"?x=y",url+"#fragment",url+"/more",Text("https://example.org/c/test"),Text("file:///tmp")}){
+        link["link"]=bad;
+        CHECK(exec(link).contains("error"));
+    }
+    CHECK(exec({{"op","view"},{"owner",owner},{"chat",chat}}).at("webLink")==url);
     auto file=exec({{"op","export"},{"owner",owner},{"chat",chat}}).at("backup");
-    CHECK(file.at("accounts")[0].at("web")==true);
+    CHECK(file.at("accounts")[0].at("web")==true && file.dump().find(url)==Text::npos);
+    link["link"]="";
+    CHECK(exec(link).at("webLink")=="");
     auto restored=exec({{"op","import"},{"backup",file}});
     auto other=restored.at("owner");
     CHECK(other!=owner && restored.at("accounts")[1].at("web")==true);
+    link["owner"]=other;link["link"]=url;
+    CHECK(exec(link).contains("error"));
     record["owner"]=other;
     CHECK(exec(record).contains("error"));
     record["chat"]=restored.at("chats")[0].at("id");

@@ -22,6 +22,7 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
     while(profiles.next()) {
         Json p={{"name",profiles.get(1)},{"model",profiles.get(2)},{"proxy",profiles.get(3)},{"chats",Json::array()}};
         if(webProfile(d,profiles.get(0))) p["web"]=true;
+        if(localProfile(d,profiles.get(0))) p["local"]=true;
         if(chat.empty()) ChatContext::read(d,profiles.get(0),{}).exportTo(p);
         if(chat.empty() && Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{profiles.get(0)}).next()) p["follow"]=false;
         if(chat.empty()){
@@ -73,7 +74,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
     require(!profiles.empty(),"备份里没有账号");
     require(profiles.size()<=256,"单次最多导入 256 个账号");
     for(auto& p:profiles) {
-        require(p.size()==4+size_t(p.contains("web"))+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders"))+size_t(p.contains("follow"))+size_t(p.contains("preferences")));
+        require(p.size()==4+size_t(p.contains("local"))+size_t(p.contains("web"))+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders"))+size_t(p.contains("follow"))+size_t(p.contains("preferences")));
         Profile profile(p);
         auto original=profile.name;
         int suffix=1;
@@ -86,6 +87,10 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
             profile.name=original+tail;
         }
         auto id=addProfile(d,profile);
+        if(p.contains("local")){
+            require(p.at("local")==true && !p.contains("web") && profile.proxy.empty(),"本机模型配置无效");
+            Query(d,"INSERT INTO local_profiles(owner) VALUES(?)",{id}).next();
+        }
         if(p.contains("web")){
             require(p.at("web")==true && profile.proxy.empty() && profile.model=="grok-web","官网记录格式无效");
             Query(d,"INSERT INTO web_profiles(owner) VALUES(?)",{id}).next();
@@ -136,11 +141,35 @@ class Stream {
     Sink emit;
     Json& info;
     size_t bytes=0;
+    bool local,stopped=false;
+    void append(const Text& piece){
+        require(!done && !stopped && answer.size()+piece.size()<=1024*1024,"回复过长或顺序错误");
+        answer+=piece;
+        if(!piece.empty()) emit(piece);
+    }
+    void localEvent(const Json& j){
+        require(!done && !j.contains("error"),"本机模型生成失败");
+        const auto& choices=j.at("choices");
+        require(choices.is_array() && choices.size()<=1,"本机模型返回格式无效");
+        if(choices.empty()) return; // Optional usage-only chunk.
+        const auto& choice=choices.front();
+        const auto& delta=choice.at("delta");
+        require(delta.is_object() && (!delta.contains("tool_calls") || delta.at("tool_calls").empty() || delta.at("tool_calls").is_null()),"本机模型只支持文本");
+        if(delta.contains("content") && !delta.at("content").is_null()) append(field(delta,"content",1024*1024,true));
+        if(choice.contains("finish_reason") && !choice.at("finish_reason").is_null()){
+            require(!stopped && choice.at("finish_reason")=="stop","本机模型未完成回复，请检查上下文长度");
+            stopped=true;
+        }
+    }
     void event() {
         if(data.empty()) return;
-        if(data=="[DONE]") {data.clear();return;}
+        if(data=="[DONE]"){
+            if(local){require(stopped && !done,"本机回复未完成");done=true;}
+            data.clear();return;
+        }
         Json j=parse(data);
         data.clear();
+        if(local) return localEvent(j);
         auto type=j.value("type","");
         if(type=="error" || type=="response.failed" || type=="response.incomplete")
             throw Error{"响应未完成，请检查模型或额度后重试"};
@@ -152,17 +181,13 @@ class Stream {
             done=true;return;
         }
         if(type=="response.output_text.delta"){
-            require(!done);
-            auto piece=field(j,"delta",1024*1024,true);
-            require(answer.size()+piece.size()<=1024*1024,"回复过长");
-            answer+=piece;
-            emit(piece);
+            append(field(j,"delta",1024*1024,true));
         }
     }
 public:
     Text answer;
     bool done=false;
-    Stream(const Sink& out,Json& metadata):emit(out),info(metadata){}
+    Stream(const Sink& out,Json& metadata,bool loopback):emit(out),info(metadata),local(loopback){}
     void feed(const Text& part){
         bytes+=part.size();
         require(bytes<=MaxFile,"响应过大");
@@ -292,6 +317,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         if(!owner.empty() && (op=="probe" || op=="send" || op=="models") && webProfile(d,owner))
             throw Error{"官网记录不使用 API，请在官网提问后粘贴回复"};
         if(op=="probe"){
+            require(owner.empty() || !localProfile(d,owner),"请从本机模型菜单刷新模型");
             auto req=editedConnection(d,owner,j,proxyAddress(j),vault);
             checkKey(req.key);
             return fetchModels(req,send,cancel);
@@ -303,8 +329,15 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 Query p(d,"SELECT model,proxy,secret FROM profiles WHERE id=?",{owner});
                 require(p.next(),"请先添加账号");
                 model=p.get(0); req.proxy=p.get(1);
-                fillSavedCredentials(req,owner,p.get(2),!req.proxy.empty(),vault);
-                checkKey(req.key);
+                req.local=localProfile(d,owner);
+                if(req.local){
+                    require(req.proxy.empty() && p.get(2).empty(),"本机模型设置无效");
+                    require(files.empty() && j.value("tools",Json::array()).empty() &&
+                            j.value("files",Json::array()).empty(),"本机模型目前只支持文字");
+                }else{
+                    fillSavedCredentials(req,owner,p.get(2),!req.proxy.empty(),vault);
+                    checkKey(req.key);
+                }
             }
             if(cancel) throw Error{"已停止"};
             if(op=="models") return fetchModels(req,send,cancel);
@@ -331,11 +364,18 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 std::reverse(input.begin(),input.end());
             }
             Inputs attachments(req,send);
-            Stream stream(emit,attachments.info);
+            Stream stream(emit,attachments.info,req.local);
             try {
-                auto payload=attachments.payload(j,files,std::move(input),model,q,cancel);
-                if(!context.review && !context.prompt.empty()) payload["instructions"]=context.prompt;
-                req.body=payload.dump();
+                const bool prompt=!context.review && !context.prompt.empty();
+                if(req.local){
+                    if(prompt) input.insert(input.begin(),Json{{"role","system"},{"content",context.prompt}});
+                    input.push_back({{"role","user"},{"content",q}});
+                    req.body=Json{{"messages",std::move(input)},{"stream",true},{"model",model}}.dump();
+                }else{
+                    auto payload=attachments.payload(j,files,std::move(input),model,q,cancel);
+                    if(prompt) payload["instructions"]=context.prompt;
+                    req.body=payload.dump();
+                }
                 if(cancel) throw Error{"已停止，输入已保留"};
                 send(req,[&](const Text& s){stream.feed(s);},cancel);
                 if(cancel) throw Error{"已停止，输入已保留"};
@@ -378,10 +418,30 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 }
             }
             addTurn(d,chat,q,stream.answer,attachments.info);
-            countReply(d,owner,model,attachments.info);
+            if(!req.local) countReply(d,owner,model,attachments.info);
         } else {
             d.exec("BEGIN IMMEDIATE");
-            if(op=="saveWeb"){
+            if(op=="linkWeb"){
+                require(webProfile(d,owner),"请先选择官网记录");
+                Query(d,"SELECT id FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
+                auto link=trim(field(j,"link",256,true));
+                if(link.empty()) Query(d,"DELETE FROM web_links WHERE chat=?",{chat}).next();
+                else{
+                    require(conversationUrl(link),"仅支持 https://grok.com/c/ 加对话 UUID，请去掉查询参数和片段");
+                    Query(d,"INSERT INTO web_links(chat,link) VALUES(?,?) ON CONFLICT(chat) DO UPDATE SET link=excluded.link",
+                          {chat,link}).next();
+                }
+            }else if(op=="saveLocal"){
+                Profile p(Json{{"name",field(j,"name",96)},{"model",modelId(j)},{"proxy",""}});
+                if(owner.empty()){
+                    require(chat.empty());
+                    owner=addProfile(d,p);
+                    Query(d,"INSERT INTO local_profiles(owner) VALUES(?)",{owner}).next();
+                }else{
+                    require(localProfile(d,owner),"请选择本机模型");
+                    Query(d,"UPDATE profiles SET name=?,model=? WHERE id=?",{p.name,p.model,owner}).next();
+                }
+            }else if(op=="saveWeb"){
                 Profile p(Json{{"name",field(j,"name",96)},{"model","grok-web"},{"proxy",""}});
                 if(owner.empty()){
                     require(chat.empty());
@@ -403,7 +463,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 addTurn(d,chat,q,a);
                 consumeDraft(d,owner,j.value("chat",""),"",q);
             }else if(op=="save") {
-                require(owner.empty() || !webProfile(d,owner),"官网记录不能绑定 API 密钥");
+                require(owner.empty() || (!webProfile(d,owner) && !localProfile(d,owner)),"该类型不能绑定 API 密钥");
                 Profile p(j);
                 auto req=editedConnection(d,owner,j,p.proxy,vault);
                 if(owner.empty()) owner=addProfile(d,p);
@@ -473,11 +533,11 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             } else throw Error{"未知操作"};
         }
         // Editing an inactive account must not move the foreground conversation.
-        if((op=="save" || op=="saveWeb" || op=="logout" || op=="deleteAccount") && j.contains("returnOwner")){
+        if((op=="save" || op=="saveLocal" || op=="saveWeb" || op=="logout" || op=="deleteAccount") && j.contains("returnOwner")){
             owner=field(j,"returnOwner",32);
             chat=j.value("chat","");
         }
-        if(op=="save" || op=="saveWeb" || op=="activate" || op=="import" || op=="logout" || op=="deleteAccount"){
+        if(op=="save" || op=="saveLocal" || op=="saveWeb" || op=="activate" || op=="import" || op=="logout" || op=="deleteAccount"){
             if(!owner.empty()) Query(d,"INSERT INTO active_account(slot,owner) VALUES(1,?) "
                                        "ON CONFLICT(slot) DO UPDATE SET owner=excluded.owner",{owner}).next();
         }

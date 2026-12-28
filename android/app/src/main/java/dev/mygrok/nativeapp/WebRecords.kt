@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 @Composable internal fun WebLaunch(vm: Client, modifier: Modifier, idle: Boolean) {
     val context = LocalContext.current
     val copy = vm.draft.isNotBlank()
+    val link = vm.state.optString("webLink")
     FilledTonalButton({
         if (copy) {
             val clip = ClipData.newPlainText("提问", vm.draft)
@@ -57,14 +58,19 @@ import androidx.compose.ui.unit.dp
             }
         }
         vm.flushDraft()
-        // Only a fixed HTTPS destination. No query, prompt, account or session data.
+        // Only the root or an owner-scoped conversation URL validated by the C++ core.
         try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://grok.com/"))
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.ifEmpty { "https://grok.com/" }))
                 .addCategory(Intent.CATEGORY_BROWSABLE))
         } catch (_: Exception) {
             vm.error = "无法打开官网，请使用浏览器访问 https://grok.com/。提问已保留。"
         }
-    }, modifier, enabled = idle) { Text(if (copy) "复制提问并打开官网" else "打开 Grok 官网") }
+    }, modifier, enabled = idle) { Text(when {
+        copy && link.isNotEmpty() -> "复制并继续官网对话"
+        link.isNotEmpty() -> "继续官网对话"
+        copy -> "复制提问并打开官网"
+        else -> "打开 Grok 官网"
+    }) }
 }
 
 @Composable internal fun RecordAnswer(vm: Client, idle: Boolean) {

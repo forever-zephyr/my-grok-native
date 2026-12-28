@@ -72,6 +72,7 @@ struct Db {
         exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;"
              "CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
              "name TEXT UNIQUE NOT NULL,model TEXT NOT NULL,proxy TEXT NOT NULL,secret BLOB);"
+             "CREATE TABLE IF NOT EXISTS local_profiles(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS web_profiles(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS active_account(slot INTEGER PRIMARY KEY CHECK(slot=1),"
              "owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE);"
@@ -80,6 +81,7 @@ struct Db {
              "CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
              "owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,model TEXT NOT NULL,title TEXT NOT NULL);"
              "CREATE INDEX IF NOT EXISTS by_owner ON chats(owner);"
+             "CREATE TABLE IF NOT EXISTS web_links(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,link TEXT NOT NULL);"
              "CREATE TABLE IF NOT EXISTS folders(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
              "owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,name TEXT NOT NULL COLLATE NOCASE,UNIQUE(owner,name));"
              "CREATE TABLE IF NOT EXISTS filed_chats(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,"
@@ -151,6 +153,21 @@ struct Query {
     }
 };
 
+inline bool localProfile(Db& d,const Text& owner){
+    return Query(d,"SELECT 1 FROM local_profiles WHERE owner=?",{owner}).next();
+}
+// Only private conversation paths. Never retain queries, fragments, or arbitrary URLs.
+inline bool conversationUrl(const Text& url){
+    constexpr char prefix[]="https://grok.com/c/";
+    constexpr size_t start=sizeof(prefix)-1;
+    if(url.size()!=start+36 || url.rfind(prefix,0)!=0) return false;
+    for(size_t n=0;n<36;++n){
+        auto c=url[start+n];
+        if(n==8 || n==13 || n==18 || n==23){if(c!='-') return false;}
+        else if(!((c>='a' && c<='f') || (c>='A' && c<='F') || (c>='0' && c<='9'))) return false;
+    }
+    return true;
+}
 inline bool webProfile(Db& d,const Text& owner){
     return Query(d,"SELECT 1 FROM web_profiles WHERE owner=?",{owner}).next();
 }

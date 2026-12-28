@@ -21,7 +21,7 @@ Json favoriteModels(Db& d,const Text& owner) {
 Text transcript(Db& d,const Text& owner,const Text& chat) {
     auto title=Query(d,"SELECT title FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
     Text markdown="# "+title+"\n\n";
-    const Text heading=webProfile(d,owner)?"## 回复（手动记录）":"## Grok";
+    const Text heading=webProfile(d,owner)?"## 回复（手动记录）":localProfile(d,owner)?"## 本机模型":"## Grok";
     Query turns(d,"SELECT q,a FROM turns WHERE chat=? ORDER BY id",{chat});
     while(turns.next()){
         auto q=turns.get(0),a=turns.get(1);
@@ -37,12 +37,14 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
         Query selected(d,"SELECT owner FROM active_account WHERE slot=1");
         if(selected.next()) owner=selected.get(0);
     }
-    Query rows(d,"SELECT id,name,model,proxy,secret IS NOT NULL,EXISTS(SELECT 1 FROM drafts WHERE owner=profiles.id AND chat IS NULL),EXISTS(SELECT 1 FROM web_profiles WHERE owner=profiles.id) FROM profiles ORDER BY rowid");
+    Query rows(d,"SELECT id,name,model,proxy,secret IS NOT NULL,EXISTS(SELECT 1 FROM drafts WHERE owner=profiles.id AND chat IS NULL),EXISTS(SELECT 1 FROM web_profiles WHERE owner=profiles.id),"
+                 "EXISTS(SELECT 1 FROM local_profiles WHERE owner=profiles.id) FROM profiles ORDER BY rowid");
     while(rows.next()) {
         if(owner.empty()) owner=rows.get(0);
-        bool web=rows.get(6)=="1";
+        bool web=rows.get(6)=="1",local=rows.get(7)=="1";
         accounts.push_back({{"id",rows.get(0)},{"name",rows.get(1)},{"model",rows.get(2)},
-                            {"proxy",rows.get(3)},{"web",web},{"route",web?"官网":routeName(rows.get(3))},{"hasDraft",rows.get(5)=="1"},{"ready",rows.get(4)=="1"}});
+                            {"proxy",rows.get(3)},{"web",web},{"local",local},{"route",web?"官网":local?"本机":routeName(rows.get(3))},
+                            {"hasDraft",rows.get(5)=="1"},{"ready",local || rows.get(4)=="1"}});
     }
     if (!owner.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
     auto folder=selectedFolder(d,owner);
@@ -55,9 +57,13 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
     while(list.next()) chats.push_back({{"id",list.get(0)},{"title",list.get(1)},{"model",list.get(2)},{"pinned",list.get(3)=="1"},{"hasDraft",list.get(4)=="1"},{"folder",list.get(5)}});
     bool more=chats.size()>50;
     if(more) chats.erase(50);
-    Text model,title;
+    Text model,title,link;
     bool older=false,pinned=false;
     if(!chat.empty()) {
+        if(webProfile(d,owner)){
+            Query saved(d,"SELECT link FROM web_links WHERE chat=?",{chat});
+            if(saved.next() && conversationUrl(saved.get(0))) link=saved.get(0);
+        }
         pinned=Query(d,"SELECT 1 FROM pinned_chats WHERE chat=?",{chat}).next();
         title=Query(d,"SELECT title FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
         model=Query(d,"SELECT model FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
@@ -86,7 +92,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
     }
     auto prefs=preferences(d,owner);
     auto prompts=!owner.empty() && chat.empty()?prefs.at("starters"):Json::array();
-    return {{"preferences",std::move(prefs)},{"accounts",std::move(accounts)},{"owner",owner},{"chat",chat},{"chats",std::move(chats)},{"model",model},
+    return {{"preferences",std::move(prefs)},{"accounts",std::move(accounts)},{"owner",owner},{"chat",chat},{"chats",std::move(chats)},{"model",model},{"webLink",link},
             {"follow",!Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{owner}).next()},
             {"folders",folderList(d,owner)},{"folder",folder},
             {"draft",loadDraft(d,owner,chat)},{"starters",std::move(prompts)},

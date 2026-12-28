@@ -58,13 +58,18 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
                         style = MaterialTheme.typography.titleMedium)
                     Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                 }
-                TextButton({ if (p.optBoolean("web")) vm.editWeb(p) else vm.edit(p) }, enabled = idle) { Text("编辑") }
+                TextButton({ when {
+                    p.optBoolean("web") -> vm.editWeb(p)
+                    p.optBoolean("local") -> vm.editLocal(p)
+                    else -> vm.edit(p)
+                } }, enabled = idle) { Text("编辑") }
             }
         }
     }
     if (matches.size > limit) TextButton({ limit += 12 }) { Text("显示更多账号（还剩 ${matches.size - limit}）") }
     Button({ vm.edit(null) }, enabled = idle) { Text("添加账号") }
     WebEntry(vm, idle)
+    LocalEntry(vm, idle)
     pending?.let { p ->
         SwitchWarning(p.getString("name"), { pending = null }) { pending = null; activate(p) }
     }
