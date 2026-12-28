@@ -131,6 +131,8 @@ int main(){
             if(parameter(r.body,"grant_type")=="refresh_token"){
                 CHECK(r.body.find("scope=")==Text::npos && parameter(r.body,"refresh_token")=="fresh");
                 ++refresh;
+                if(mode=="network") throw Error{"temporarily offline",true};
+                if(mode=="invalid-grant") throw Error{"sign in again",false,true};
                 sink(R"({"token_type":"Bearer","access_token":"renewed","refresh_token":"rotated","expires_in":3600})");
                 return;
             }
@@ -177,7 +179,7 @@ int main(){
     auto result=execute(login);
     auto id=result.at("owner");
     CHECK(result.at("accounts")[1].at("ready")==true && result.at("accounts")[1].at("model")=="z");
-    CHECK(result.dump().find("fixture")==Text::npos);
+    CHECK(result.contains("warning") && result.dump().find("fixture")==Text::npos);
     login["owner"]=id;login["auth"]="";
     for(auto scenario:{"wrong-id","other"}){mode=scenario;CHECK(execute(login).contains("error"));}
     mode.clear();
@@ -198,7 +200,14 @@ int main(){
     CHECK(execute({{"op","models"},{"owner",restored.at("owner")}}).contains("error") && before==calls);
     auto loggedOut=execute({{"op","logout"},{"owner",id}});
     CHECK(revokes==1 && !loggedOut.contains("warning") && loggedOut.at("accounts")[1].at("signedIn")==false);
-    mode.clear();login["auth"]="user:fixture";CHECK(execute(login).at("owner")==id);
+    mode.clear();login["auth"]="user:fixture";auto again=execute(login);
+    CHECK(again.at("owner")==id && !again.contains("warning"));
+    mode="network";
+    CHECK(execute({{"op","models"},{"owner",id}}).contains("retryable"));
+    CHECK(execute({{"op","view"}}).at("accounts")[1].at("signedIn")==true);
+    mode="invalid-grant";
+    CHECK(execute({{"op","models"},{"owner",id}}).at("signedOut")==true);
+    CHECK(execute({{"op","view"}}).at("accounts")[1].at("signedIn")==false);
     login.erase("owner");login["name"]="two";mode="limited";
     auto limited=execute(login);
     CHECK(limited.contains("warning") && limited.at("accounts").back().at("signedIn")==true);

@@ -14,6 +14,7 @@ struct Call {
     const Sink& sink;
     const std::atomic_bool& cancel;
     std::exception_ptr failure;
+    bool token;
     Text oauthError;
 };
 size_t receive(char* buf,size_t size,size_t count,void* ptr) noexcept {
@@ -21,12 +22,15 @@ size_t receive(char* buf,size_t size,size_t count,void* ptr) noexcept {
     if(call.cancel) return 0;
     long status=0;
     curl_easy_getinfo(call.handle,CURLINFO_RESPONSE_CODE,&status);
-    if(status==400 && call.oauthError.size()+size*count<=8192){
-        call.oauthError.append(buf,size*count);
+    try {
+        if(call.token && status==400 && call.oauthError.size()+size*count<=8192){
+            call.oauthError.append(buf,size*count);
+            return size*count;
+        }
+        if(status<200 || status>=300) return 0; // Never expose provider error bodies or proxy responses.
+        call.sink(Text(buf,size*count));
         return size*count;
     }
-    if(status<200 || status>=300) return 0; // Never expose provider error bodies or proxy responses.
-    try { call.sink(Text(buf,size*count));return size*count; }
     catch(...) {call.failure=std::current_exception();return 0;}
 }
 int progress(void* ptr,curl_off_t,curl_off_t,curl_off_t,curl_off_t) noexcept {
@@ -60,7 +64,7 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
     std::unique_ptr<CURL,decltype(&curl_easy_cleanup)> handle(curl_easy_init(),curl_easy_cleanup);
     auto h=handle.get();
     if(!h) throw Error{"无法创建连接"};
-    Call call{h,sink,cancel,nullptr};
+    Call call{h,sink,cancel,nullptr,request.service==Service::Token,{}};
     std::unique_ptr<curl_slist,decltype(&curl_slist_free_all)> headers(nullptr,curl_slist_free_all);
     auto add=[&](const Text& line){
         auto next=curl_slist_append(headers.get(),line.c_str());
@@ -175,7 +179,7 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
         }
         if(code==401) throw Error{"ChatGPT 授权已失效，请编辑账号重新登录"};
         if(code==403) throw Error{"ChatGPT 拒绝访问，请检查套餐资格、地区和工作区权限"};
-        if(code==429) throw Error{"ChatGPT 请求受限，请稍后再试或在用量页面检查套餐限额"};
+        if(code==429) throw Error{"ChatGPT 请求受限，请稍后再试或检查套餐与应用限额",false,false,service==Service::ChatGPT};
         if(service==Service::Revoke && code>=200 && code<300 && code!=200) throw Error{"未确认撤销"};
     }
     if(code==401 || code==403) throw Error{"请检查 API Key 和访问权限"};

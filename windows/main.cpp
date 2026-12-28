@@ -445,7 +445,7 @@ void render(){
     auto& p=current();
     Text model=from(state,"model");
     if(model.empty()) model=from(p,"model");
-    set(Header,p.empty()?"My Grok":isGPT()?"GPT 套餐":from(p,"route"));
+    set(Header,p.empty()?"My Grok":isGPT()?(p.value("ready",false)?"GPT 套餐":"待授权"):from(p,"route"));
     if(p.empty()) set(WebOpen,"官网模式 · 无需 API Key");
     set(ChatSettings,state.contains("context") && state.at("context").value("review",false)?"提示词待确认":
                      (from(state,"chat").empty()?"默认设置":"上下文设置"));
@@ -709,8 +709,19 @@ void finish(){
     const bool quoted=operation=="quote" && !completed.contains("error");
     const bool retry=completed.value("retryable",false) && !stop && (operation=="send" || operation=="models");
     if(completed.contains("error")){
+        if(completed.value("signedOut",false)){
+            for(auto& account:state["accounts"]) if(account.at("id")==state.at("owner")){
+                account["ready"]=false;
+                account["signedIn"]=false;
+            }
+            catalog=Json::array();
+            modelNames=Json::object();
+        }
         if(!settings && operation!="preview" && operation!="pick") render();
         set(Status,from(completed,"error"));
+        if(completed.value("managePlan",false) && !smoke &&
+           MessageBoxW(win,L"ChatGPT 请求受限。打开用量设置检查套餐和应用限额？",L"ChatGPT",MB_YESNO|MB_ICONINFORMATION)==IDYES)
+            ShellExecuteW(win,L"open",L"https://chatgpt.com/settings/usage",nullptr,nullptr,SW_SHOWNORMAL);
     }else if(operation=="pick"){
         mediaLabels();
         set(Status,"已载入本机，点击「附件」可预览或移除。文件更新后请重新选择。");
@@ -1432,6 +1443,7 @@ INT_PTR CALLBACK gptDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
     if(m!=WM_COMMAND) return FALSE;
     int id=LOWORD(wp);
     if(id==IDCANCEL){EndDialog(h,id);return TRUE;}
+    if(id==862 && HIWORD(wp)==EN_CHANGE){SetDlgItemTextW(h,863,L"");return TRUE;}
     if(id==866){
         EnableWindow(GetDlgItem(h,863),IsDlgButtonChecked(h,866)!=BST_CHECKED);
         SetDlgItemTextW(h,863,L"");

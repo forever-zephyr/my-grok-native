@@ -194,7 +194,7 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
     }
     OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
         label = { Text("显示名称") })
-    OutlinedTextField(proxy, { proxy = it }, Modifier.fillMaxWidth(), singleLine = true,
+    OutlinedTextField(proxy, { if (it != proxy) { proxy = it; auth = ""; clear = false } }, Modifier.fillMaxWidth(), singleLine = true,
         label = { Text("代理地址（可选）") }, placeholder = { Text("socks5h://主机:端口") },
         supportingText = { Text("支持 HTTP 或 SOCKS5H。浏览器使用系统网络，应用在授权成功后保存设置。") })
     if (proxy.isNotBlank()) {

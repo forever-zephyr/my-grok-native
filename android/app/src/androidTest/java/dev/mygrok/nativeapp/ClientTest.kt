@@ -158,6 +158,25 @@ class ClientTest {
         Assert.assertArrayEquals(raw, b.vault(false, id, sealed))
         val path = ui.activity.noBackupFilesDir.resolve("chat.db").path.encodeToByteArray()
         val view = JSONObject(b.invoke(path, """{"op":"view"}""".encodeToByteArray())!!.decodeToString())
+        // Exercise JNI and the real loopback listener without opening a browser or exchanging a code.
+        java.net.Socket().use { callback ->
+            b.openBrowser = { url ->
+                val auth = android.net.Uri.parse(url)
+                check(auth.host == "auth.openai.com")
+                val target = android.net.Uri.parse(checkNotNull(auth.getQueryParameter("redirect_uri")))
+                check(target.host == "127.0.0.1" && target.path == "/auth/callback")
+                val state = checkNotNull(auth.getQueryParameter("state"))
+                callback.connect(java.net.InetSocketAddress("127.0.0.1", target.port), 2000)
+                callback.soTimeout = 2000
+                val request = "GET /auth/callback?error=access_denied&state=$state HTTP/1.1\r\nHost: 127.0.0.1:${target.port}\r\n\r\n"
+                callback.getOutputStream().write(request.encodeToByteArray())
+            }
+            val login = """{"op":"loginGPT","name":"test","proxy":"","consent":true}"""
+            val denied = JSONObject(b.invoke(path, login.encodeToByteArray())!!.decodeToString())
+            Assert.assertTrue(denied.getString("error").contains("未完成授权"))
+            Assert.assertTrue(callback.getInputStream().bufferedReader().readLine().contains("200 OK"))
+        }
+        b.openBrowser = null
         val invalid = JSONObject().put("op","send").put("owner",view.getString("owner"))
             .put("text","invalid file").put("files",org.json.JSONArray().put("bad.png"))
         val rejected = b.invoke(path,invalid.toString().encodeToByteArray(),arrayOf(byteArrayOf(1,2,3)))

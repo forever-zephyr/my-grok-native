@@ -55,12 +55,24 @@ class Client(app: Application) : AndroidViewModel(app) {
     var retry by mutableStateOf<JSONObject?>(null)
         private set
 
+    var planLimited by mutableStateOf(false)
+        private set
+
     fun dismissFailure() {
+        planLimited = false
         retry = null
         error = ""
     }
 
     internal fun handleFailure(task: JSONObject, result: JSONObject) {
+        if (result.optBoolean("signedOut") && task.optString("owner") == owner) {
+            current?.put("ready", false)?.put("signedIn", false)
+            state = JSONObject(state, state.keys().asSequence().toList().toTypedArray())
+            models = emptyList()
+            modelNames = JSONObject()
+            if (panel == "models") panel = ""
+        }
+        planLimited = result.optBoolean("managePlan")
         error = result.getString("error")
         val op = task.getString("op")
         retry = if (result.optBoolean("retryable") && (op == "send" || op == "models")) task else null
@@ -539,7 +551,7 @@ class MainActivity : ComponentActivity() {
                             if (gpt) vm.execute(command("models", vm.owner))
                         }
                     }, enabled=idle, modifier=Modifier.weight(1f)) {
-                        Text((if (gpt) "ChatGPT 套餐 · " + vm.modelNames.optString(model, model) else model + "  ·  " + active.getString("route")) + " ▾",
+                        Text((if (gpt && !active.optBoolean("ready")) "ChatGPT · 继续授权" else if (gpt) "ChatGPT 套餐 · " + vm.modelNames.optString(model, model) else model + "  ·  " + active.getString("route")) + " ▾",
                             maxLines=1, overflow=TextOverflow.Ellipsis)
                     }
                     if (!sending && turns.isNotEmpty() && awayFromEnd) {
@@ -754,10 +766,11 @@ class MainActivity : ComponentActivity() {
         AlertDialog(onDismissRequest = vm::dismissFailure, text = {
             Text(vm.error + if (sendingAgain && !local) "\n\n上次请求可能已计费。重新发送会发起新请求，可能再次计费。" else "")
         }, confirmButton = {
-            if (retry == null) TextButton(vm::dismissFailure) { Text("知道了") }
+            if (vm.planLimited) TextButton({ vm.dismissFailure(); vm.managePlan() }) { Text("管理套餐用量") }
+            else if (retry == null) TextButton(vm::dismissFailure) { Text("知道了") }
             else TextButton(vm::retryRequest, enabled = idle) { Text(if (sendingAgain) "重新发送" else "重试获取模型") }
         }, dismissButton = {
-            if (retry != null) TextButton(vm::dismissFailure) { Text(if (sendingAgain) "保留草稿" else "取消") }
+            if (retry != null || vm.planLimited) TextButton(vm::dismissFailure) { Text(if (sendingAgain) "保留草稿" else "取消") }
         })
     }
 }

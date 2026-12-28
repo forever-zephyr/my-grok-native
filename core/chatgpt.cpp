@@ -209,6 +209,7 @@ Text loginGPT(Db& d,const Text& owner,const Json& j,const Vault& vault,const Tra
             auto ids=modelsGPT(req,send,cancel).at("models");
             if(std::find(ids.begin(),ids.end(),profile.model)==ids.end()) profile.model=ids.front();
         }catch(const Error& e){warning="已登录，请刷新并选择可用模型。"+e.message;}
+        catch(const Json::exception&){warning="已登录，但模型目录格式异常，请稍后刷新。";}
     }else warning="已登录，但未获套餐使用权限。请编辑账号重新授权。";
     require(!cancel,"已取消登录");
     d.exec("BEGIN IMMEDIATE");
@@ -218,7 +219,12 @@ Text loginGPT(Db& d,const Text& owner,const Json& j,const Vault& vault,const Tra
                  {profile.name,profile.model,profile.proxy}).one();
         Query(d,"INSERT INTO chatgpt_profiles(owner) VALUES(?)",{id}).next();
     }else Query(d,"UPDATE profiles SET name=?,model=?,proxy=? WHERE id=?",{profile.name,profile.model,profile.proxy,id}).next();
-    storeSecret(d,id,vault,{{"client",issued},{"sub",sub}},true);
+    const bool welcomed=binding.value("welcomed",false);
+    if(granted(data) && !welcomed){
+        if(!warning.empty()) warning+="\n\n";
+        warning+="正在使用 ChatGPT 套餐。发送消息会使用套餐额度或点数，可在用量页面管理限额。";
+    }
+    storeSecret(d,id,vault,{{"client",issued},{"sub",sub},{"welcomed",welcomed || granted(data)}},true);
     storeSecret(d,id,vault,data,false);
     return id;
 }
@@ -230,7 +236,10 @@ void connectGPT(Db& d,const Text& owner,Request& req,const Vault& vault,const Tr
     req.proxyAuth=data.at("auth");
     if(data.at("expires").get<int64_t>()<=std::time(nullptr)+60){
         auto binding=readSecret(d,owner,vault,true);
-        require(!data.value("refresh","").empty(),"请重新登录 ChatGPT");
+        if(data.value("refresh","").empty()){
+            clearSession(d,owner);
+            throw Error{"请重新登录 ChatGPT",false,true};
+        }
         try{
             auto token=call(req,Service::Token,{{"grant_type","refresh_token"},{"client_id",binding.at("client")},
                             {"refresh_token",data.at("refresh")},{"resource",resource}},send,cancel);

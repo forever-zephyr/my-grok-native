@@ -19,7 +19,7 @@ struct Request {
     const Text* file=nullptr; // Borrowed only for the synchronous multipart request.
 };
 using Transport = std::function<void(const Request&, const Sink&, const std::atomic_bool&)>;
-struct Error { Text message; bool retryable=false; bool expired=false; };
+struct Error { Text message; bool retryable=false; bool expired=false; bool planLimit=false; };
 void https(const Request&, const Sink&, const std::atomic_bool&);
 constexpr size_t MaxAttachments = 8 * 1024 * 1024;
 constexpr size_t MaxFile = 16 * 1024 * 1024;

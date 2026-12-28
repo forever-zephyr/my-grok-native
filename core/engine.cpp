@@ -355,7 +355,11 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             }
             if(cancel) throw Error{"已停止"};
             if(gpt){
-                connectGPT(d,owner,req,vault,send,cancel);
+                try {connectGPT(d,owner,req,vault,send,cancel);}
+                catch(const Error& e){
+                    if(!e.expired) throw;
+                    return {{"error",e.message},{"signedOut",true}};
+                }
                 if(op=="models") return modelsGPT(req,send,cancel);
             }
             if(op=="models") return fetchModels(req,send,cancel);
@@ -571,6 +575,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         return result;
     } catch(const Error& e) {
         Json result={{"error",e.message}};
+        if(e.planLimit) result["managePlan"]=true;
         if(e.retryable && !cancel) result["retryable"]=true;
         return result;
     }
