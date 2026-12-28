@@ -40,6 +40,10 @@ jobs:
           New-Item -ItemType Directory -Path package
           ./tools/windows-imports.ps1
           Copy-Item -Path build/MyGrok.exe, LICENSE, README.md -Destination package
+          python tools/pack.py package/MyGrok.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
+          $probe = Start-Process -FilePath package/MyGrok.exe -ArgumentList '--self-test' -PassThru -Wait
+          if ($probe.ExitCode -ne 0) { throw 'Packaged executable failed self-test' }
           Copy-Item -Recurse deps/notices package
           Get-ChildItem $env:LLVM_MINGW_ROOT -File -Filter 'LICENSE*' | Copy-Item -Destination package/notices
           python tools/sbom.py package/MyGrok.exe
@@ -51,6 +55,35 @@ jobs:
         with:
           name: MyGrok-win-x64
           path: package/
+          if-no-files-found: error
+  linux-static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 tools/sources.py
+      - name: Compile with musl in Alpine
+        run: docker run --rm -v "$PWD:/src" -w /src alpine:3.22 sh tools/linux-static.sh
+      - name: Check ELF, exercise packaged client and measure startup
+        run: |
+          set -euo pipefail
+          mkdir package
+          cp build-static/mygrok LICENSE README.md package/
+          cp -r deps/notices package/
+          python3 tools/pack.py package/mygrok
+          readelf -l -d package/mygrok > package/elf.txt
+          if grep -E 'INTERP|NEEDED' package/elf.txt; then exit 1; fi
+          python3 tests/cli.py package/mygrok
+          /usr/bin/time -f 'CLI startup %e s, peak %M KiB, CPU %P' package/mygrok --db "$RUNNER_TEMP/startup.db" accounts
+          python3 tools/sbom.py package/mygrok
+          (cd package && sha256sum mygrok > mygrok.sha256)
+          tar czf MyGrok-linux-x64.tar.gz -C package .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: MyGrok-linux-x64
+          path: MyGrok-linux-x64.tar.gz
           if-no-files-found: error
   android:
     runs-on: ubuntu-24.04

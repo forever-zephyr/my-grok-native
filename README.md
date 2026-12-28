@@ -6,6 +6,24 @@ My Grok 的独立轻量版，使用 C++17 共享聊天、账号、网络和存�
 
 这是独立开发的第三方客户端，沿用 My Grok / [RikkaHub 3.4.1](https://github.com/rikkahub/rikkahub/tree/3.4.1) 的 [AGPL-3.0](LICENSE) 开源许可。与 xAI 和 OpenAI 均无隶属关系。
 
+## Linux x64 命令行
+
+从 Build and test 下载 MyGrok-linux-x64，解开内层 tar.gz 后运行 ./mygrok -h。musl 静态 ELF 使用系统 CA 文件 /etc/ssl/certs/ca-certificates.crt。版本来自 VERSION，Windows 标题、Android 顶栏和 CLI 同步显示。Windows 与 Linux 独立程序超过 20 MiB 时自动用校验过的开源 UPX 压缩并复测。
+
+~~~sh
+./mygrok --version
+./mygrok local CPU local
+./mygrok ask "你好"
+./mygrok history
+./mygrok --chat 对话ID ask "继续"
+./mygrok api 工作 grok-4.7 socks5h://localhost:1080
+./mygrok models
+./mygrok export ./backup.json
+./mygrok import ./backup.json
+~~~
+
+命令行默认使用当前账号。用 accounts 查看 ID，use ID 切换。--owner ID 指定账号，--db 指定数据库。API 密钥和本机密码可在终端隐藏输入，自动化可用 MYGROK_API_KEY 和 MYGROK_VAULT_PASSWORD。凭据由共享加密模块保护，聊天记录以明文保存在个人数据目录。设置 MYGROK_BACKUP_PASSWORD 后导出加密备份，导入时提供相同密码，未设置时导出明文。exec 从标准输入读取一条引擎 JSON 命令并返回 JSON，只传入你自己审核过的命令。诊断用 -d，终端颜色另加 -color。
+
 ## 下载与第一次使用
 
 1. Android 正式签名包在 [Android APK Release](https://github.com/forever-zephyr/my-grok-native/actions/workflows/android-apk-release.yml) 的 `release-apk` 制品中。Windows 和 Android 预览包请打开 [Build and test](https://github.com/forever-zephyr/my-grok-native/actions/workflows/build.yml)。登录 GitHub 后选择对应运行，在 Artifacts 中下载压缩包。

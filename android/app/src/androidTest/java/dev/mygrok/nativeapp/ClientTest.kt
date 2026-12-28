@@ -12,6 +12,7 @@ class ClientTest {
         ui.waitUntil(15000) {
             ui.onAllNodes(hasText("添加账号") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
+        ui.onNodeWithText("v${BuildConfig.VERSION_NAME}").assertIsDisplayed()
         ui.onNodeWithText("添加账号").assertIsEnabled().performClick()
         ui.onNodeWithText("账号名称").performTextInput("Testing")
         ui.onNodeWithText("API Key").performTextInput("test-fixture")

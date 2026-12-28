@@ -18,8 +18,11 @@ android {
         applicationId = "dev.mygrok.nativeapp"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
-        versionName = "0.18.0"
+        val release = rootProject.file("../VERSION").readText().trim()
+        val parts = release.split('.').map(String::toInt)
+        require(parts.size == 3 && parts.all { it in 0..999 })
+        versionName = release
+        versionCode = parts[0] * 1000000 + parts[1] * 1000 + parts[2]
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += providers.gradleProperty("abi").orElse("arm64-v8a").get() }
         externalNativeBuild.cmake {
@@ -27,7 +30,7 @@ android {
             targets += "client"
         }
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     externalNativeBuild {
         cmake {
             path = file("../../CMakeLists.txt")

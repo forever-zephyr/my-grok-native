@@ -2063,9 +2063,12 @@ int launch(HINSTANCE instance,int show){
     wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hIcon=LoadIcon(nullptr,IDI_APPLICATION);
     wc.hbrBackground=GetSysColorBrush(COLOR_BTNFACE);
     if(!RegisterClassW(&wc)) return 1;
-    if(!CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,L"My Grok Native",WS_OVERLAPPEDWINDOW,
+    if(!CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,wide("My Grok Native v" MYGROK_VERSION).c_str(),WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,CW_USEDEFAULT,1040,740,nullptr,nullptr,instance,nullptr)) return 2;
     if(smoke){
+        wchar_t title[128]{};
+        GetWindowTextW(win,title,128);
+        if(Wide(title)!=wide("My Grok Native v" MYGROK_VERSION)) return 41;
         editor(false);
         set(Name,"中文 😃");
         if(value(Name)!="中文 😃" || protect(false,"fixture",protect(true,"fixture","example"))!="example") return 3;

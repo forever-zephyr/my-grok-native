@@ -553,6 +553,8 @@ class MainActivity : ComponentActivity() {
             FilledTonalButton({vm.panel = "accounts"}, Modifier.weight(1f), enabled = idle) {
                 Text(active?.getString("name") ?: "账号与备份", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Text("v${BuildConfig.VERSION_NAME}", Modifier.padding(start = 8.dp),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton({vm.panel = "history"}, enabled = idle && active != null) { Text("历史") }
             TextButton({vm.view()}, enabled = idle && vm.chat.isNotEmpty()) { Text("新对话") }
         }
