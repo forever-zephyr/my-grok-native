@@ -21,10 +21,10 @@ using namespace native;
 using Wide = std::wstring;
 namespace fs = std::filesystem;
 enum Control {
-    Accounts=100, Add, Edit, Preferences, UsageButton, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
+    Accounts=100, FindAccount, Add, Edit, Preferences, UsageButton, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
     SwitchModel, Favorite, Earlier, Latest, FindMessage, CloseFind, Bookmarks, Outline, Follow, MoreTurn, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
-    ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
+    ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, Route, End
 };
 constexpr UINT Finished=WM_APP+1;
 HWND win,controls[End]{};
@@ -211,6 +211,13 @@ void mediaLabels(){
     set(Attach,attachments.empty()?"＋ 附件":"附件 ("+std::to_string(attachments.size())+")");
     set(ToolsButton,enabledTools.empty()?"联网与工具":"工具已选 "+std::to_string(enabledTools.size()));
 }
+void updateConnectionButtons(){
+    EnableWindow(controls[Fetch],operation=="probe" && busy ? TRUE :
+        !busy && (GetWindowTextLengthW(controls[Key]) || (!editing.empty() && current().value("ready",false))));
+    EnableWindow(controls[Auth],!busy && GetWindowTextLengthW(controls[Proxy]));
+    EnableWindow(controls[ClearAuth],!busy && !editing.empty() && current().value("ready",false) &&
+        !value(Proxy).empty() && value(Proxy)==from(current(),"proxy"));
+}
 void layout(){
     RECT r{};GetClientRect(win,&r);
     int w=MulDiv(r.right,96,dpi),h=MulDiv(r.bottom,96,dpi);
@@ -220,7 +227,7 @@ void layout(){
     for(int i=Accounts;i<End;++i) {
         bool show=i==Status || (settings?i>=NameLabel:i<Status);
         ShowWindow(controls[i],show?SW_SHOW:SW_HIDE);
-        bool canStop=(i==Send && operation=="send") || ((i==Fetch || i==ModelList) && operation=="models");
+        bool canStop=(i==Send && operation=="send") || (i==Fetch && operation=="probe") || (i==ModelList && operation=="models");
         EnableWindow(controls[i],!busy || canStop || i==Log || i==Status);
     }
     place(Status,16,h-32,w-32,26);
@@ -230,6 +237,8 @@ void layout(){
             place(NameLabel+2*i,x,24+76*i,width,24);
             place(Name+2*i,x,51+76*i,width-(i==3?156:0),i==3?280:32);
         }
+        place(Route,x,203,109,160);
+        place(Proxy,x+117,203,width-117,32);
         place(Fetch,x+width-148,278,148,34);
         place(AuthLabel,x,320,width,24);
         place(Auth,x,346,width-156,32);place(ClearAuth,x+width-148,346,148,32);
@@ -238,11 +247,13 @@ void layout(){
         place(Logout,x+width-266,465,128,38);place(Remove,x+width-128,465,128,38);
         EnableWindow(controls[Logout],!editing.empty() && !busy && current().value("ready",false));
         EnableWindow(controls[Remove],!editing.empty() && !busy);
-        EnableWindow(controls[Fetch],!editing.empty() && (!busy || operation=="models"));
+        updateConnectionButtons();
     } else {
         int side=248,x=side+26;
         place(Accounts,14,16,173,320);place(UsageButton,193,14,69,32);
-        place(Add,14,55,83,34);place(Edit,103,55,83,34);place(Preferences,192,55,70,34);
+        place(Add,14,55,54,34);place(Edit,74,55,54,34);place(FindAccount,134,55,61,34);place(Preferences,201,55,61,34);
+        msg(Accounts,CB_SETDROPPEDWIDTH,px(425));
+        EnableWindow(controls[FindAccount],!busy && !state.at("accounts").empty());
         EnableWindow(controls[Preferences],!busy && state.contains("preferences") && !from(state,"owner").empty());
         place(NewChat,14,101,120,36);place(ChatSettings,142,101,120,36);
         place(SearchText,14,147,182,30);place(SearchButton,202,146,60,32);
@@ -349,11 +360,14 @@ void populateModels(const Text& model,bool filtering=false){
     set(Favorite,starred(model)?"取消收藏":"收藏");
     refreshing=false;
 }
+Wide accountLabel(const Json& p){
+    return wide(from(p,"name")+" · "+from(p,"route")+" · "+from(p,"model")+
+                (p.value("ready",false)?"":" · 待填密钥")+(p.value("hasDraft",false)?" · 新对话有草稿":""));
+}
 void render(){
     msg(Accounts,CB_RESETCONTENT);msg(History,LB_RESETCONTENT);
     for(auto& p:state.at("accounts")){
-        auto name=wide(from(p,"name")+(p.value("ready",false)?"":" · 待填密钥")+
-                       (p.value("hasDraft",false)?" · 新对话有草稿":""));
+        auto name=accountLabel(p);
         auto idx=msg(Accounts,CB_ADDSTRING,0,(LPARAM)name.c_str());
         if(p.at("id")==state.at("owner")) msg(Accounts,CB_SETCURSEL,idx);
     }
@@ -378,7 +392,7 @@ void render(){
     auto& p=current();
     Text model=from(state,"model");
     if(model.empty()) model=from(p,"model");
-    set(Header,p.empty()?"My Grok":(from(p,"proxy").empty()?"直连":"独立代理"));
+    set(Header,p.empty()?"My Grok":from(p,"route"));
     set(ChatSettings,state.contains("context") && state.at("context").value("review",false)?"提示词待确认":
                      (from(state,"chat").empty()?"默认设置":"上下文设置"));
     set(PinChat,state.value("pinned",false)?"取消置顶":"置顶对话");
@@ -472,6 +486,18 @@ void render(){
     InvalidateRect(controls[Log],nullptr,TRUE);
     layout();
 }
+void clearPreviewModels(){
+    if(msg(Model,CB_GETCOUNT)>0){
+        auto previous=value(Model);
+        msg(Model,CB_RESETCONTENT);
+        set(Model,previous);
+    }
+}
+void syncRoute(){
+    auto proxy=value(Proxy);
+    int route=proxy.empty()?0:proxy.rfind("http://",0)==0?1:proxy.rfind("socks5h://",0)==0?2:-1;
+    msg(Route,CB_SETCURSEL,route);
+}
 void editor(bool existing){
     stopSpeech();settings=true;
     Json p=existing?current():Json::object();
@@ -479,7 +505,8 @@ void editor(bool existing){
     set(Name,from(p,"name"));set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);set(Proxy,from(p,"proxy"));
     msg(Model,CB_RESETCONTENT);set(Model,p.value("model","grok-4.7"));
     set(KeyLabel,p.value("ready",false)?"API Key（留空保留已保存的密钥）":"API Key");
-    set(Status,"模型列表使用已保存的密钥及代理获取");
+    syncRoute();
+    set(Status,"测试使用表单中的设置，仅请求模型列表，不发送消息或保存更改。");
     layout();SetFocus(controls[Name]);
 }
 fs::path choose(bool save,bool markdown=false){
@@ -528,7 +555,8 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
         append("我\r\n"+from(cmd,"text")+"\r\n\r\nGrok\r\n");
         followStream(state.value("follow",true));
     }
-    if(operation=="models") set(settings?Fetch:ModelList,"停止");
+    if(operation=="models") set(ModelList,"停止");
+    if(operation=="probe"){clearPreviewModels();set(Fetch,"停止测试");}
     set(Status,"正在处理…");layout();
     SetTimer(win,1,65,nullptr);
     worker=std::thread([cmd=std::move(cmd),file,draft=std::move(draft),prior=std::move(draftWrite),paths=std::move(paths)]() mutable {
@@ -583,7 +611,13 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
                      password.empty()?"IMPORT\n":"LOCKED\n"+password+"\n")+bytes;
             }
             static const std::vector<Text> empty;
-            completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop,https,operation=="send"?attachments.bytes:empty);
+            Transport transport=https;
+            if(smoke) transport=[](const Request& req,const Sink& sink,const std::atomic_bool&){
+                if(!req.models || req.proxy!="http://127.0.0.1:8888" || req.proxyAuth!="test-user:proxy-fixture")
+                    throw Error{"测试参数不匹配"};
+                sink(R"({"data":[{"id":"fixture"}]})");
+            };
+            completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop,transport,operation=="send"?attachments.bytes:empty);
             if(operation=="attachment" && completed.contains("bytes"))
                 writeBackup(file,completed.at("bytes").get_binary());
             if(operation=="transcript" && completed.contains("markdown"))
@@ -612,7 +646,7 @@ void finish(){
         }
     }
     if(closing){DestroyWindow(win);return;}
-    set(Send,anchor.empty()?"发送":"发分支");set(Fetch,"获取模型");set(ModelList,"刷新");
+    set(Send,anchor.empty()?"发送":"发分支");set(Fetch,"测试连接并获取模型");set(ModelList,"刷新");
     const bool quoted=operation=="quote" && !completed.contains("error");
     const bool retry=completed.value("retryable",false) && !stop && (operation=="send" || operation=="models");
     if(completed.contains("error")){
@@ -658,13 +692,16 @@ void finish(){
         render();
         msg(TurnList,CB_SETCURSEL,selected);
         set(Status,completed.at("enabled").get<bool>()?"已收藏，可在左栏「消息收藏」查看":"已取消消息收藏");
+    }else if(operation=="probe"){
+        auto previous=value(Model);
+        auto& ids=completed.at("models");
+        for(auto& id:ids) msg(Model,CB_ADDSTRING,0,(LPARAM)wide(id.get<Text>()).c_str());
+        set(Model,previous);
+        set(Status,from(completed,"route")+" · 模型列表可访问 · "+completed.at("elapsedMs").dump()+
+                   " ms · "+std::to_string(ids.size())+" 个模型 · 表单未保存");
     }else if(operation=="models"){
         catalog=completed.at("models");
-        if(settings){
-            auto previous=value(Model);msg(Model,CB_RESETCONTENT);
-            for(auto& id:catalog) msg(Model,CB_ADDSTRING,0,(LPARAM)wide(id.get<Text>()).c_str());
-            set(Model,previous);
-        } else populateModels(value(ActiveModel));
+        populateModels(value(ActiveModel));
         set(Status,"已加载可用模型，可输入关键词筛选");
     }else if(operation=="quote"){
         restoreDraft(completed.at("draft"));
@@ -673,8 +710,8 @@ void finish(){
     else if(operation=="attachment") set(Status,"附件已另存，请确认来源可信后再打开");
     else if(operation=="transcript") set(Status,"已保存 Markdown 明文对话");
     else{
-        bool accountChanged=operation=="save" || operation=="logout" || completed.at("owner")!=state.at("owner");
-        if(accountChanged) catalog=Json::array();
+        bool accountChanged=operation=="logout" || completed.at("owner")!=state.at("owner");
+        if(accountChanged || operation=="save") catalog=Json::array();
         if(operation=="send" || accountChanged || completed.at("chat")!=state.at("chat")){
             attachments.clear();enabledTools.clear();mediaLabels();
             restoreDraft(completed.at("draft"));
@@ -701,13 +738,70 @@ void finish(){
             L"\n\n上次请求可能已计费。重新发送会发起新请求，可能再次计费。\n要重新发送吗？":
             L"\n\n是否重新获取模型列表？");
         if(MessageBoxW(win,prompt.c_str(),L"My Grok",MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)==IDYES)
-            action(sending?Send:(settings?Fetch:ModelList),BN_CLICKED);
+            action(sending?Send:ModelList,BN_CLICKED);
         return;
     }
-    if(operation=="models" && !catalog.empty()) msg(settings?Model:ActiveModel,CB_SHOWDROPDOWN,TRUE);
+    if(!smoke && operation=="probe" && msg(Model,CB_GETCOUNT)>0) msg(Model,CB_SHOWDROPDOWN,TRUE);
+    if(operation=="models" && !catalog.empty()) msg(ActiveModel,CB_SHOWDROPDOWN,TRUE);
 }
 bool confirm(const wchar_t* text){
     return MessageBoxW(win,text,L"My Grok",MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2)==IDYES;
+}
+bool confirmSwitch(const Text& name){
+    return (attachments.empty() && enabledTools.empty()) ||
+        confirm(wide("切换到「"+name+"」？文字草稿会保留，未发送的附件和本次选择的工具会清空。").c_str());
+}
+void switchAccount(size_t index){
+    const auto& accounts=state.at("accounts");
+    for(size_t i=0;i<accounts.size();++i)
+        if(accounts[i].at("id")==state.at("owner")) msg(Accounts,CB_SETCURSEL,i);
+    if(index>=accounts.size() || accounts[index].at("id")==state.at("owner")) return;
+    if(confirmSwitch(from(accounts[index],"name"))) begin({{"op","activate"},{"owner",accounts[index].at("id")}});
+}
+INT_PTR CALLBACK accountDialog(HWND h,UINT m,WPARAM wp,LPARAM){
+    auto list=GetDlgItem(h,812);
+    if(m==WM_INITDIALOG || (m==WM_COMMAND && LOWORD(wp)==811 && HIWORD(wp)==EN_CHANGE)){
+        wchar_t term[129]{};
+        GetDlgItemTextW(h,811,term,129);
+        SendMessageW(list,WM_SETREDRAW,FALSE,0);
+        SendMessageW(list,LB_RESETCONTENT,0,0);
+        const auto& accounts=state.at("accounts");
+        int selected=0;
+        for(size_t i=0;i<accounts.size();++i){
+            const auto& p=accounts[i];
+            auto label=accountLabel(p);
+            if(*term && FindStringOrdinal(FIND_FROMSTART,label.c_str(),-1,term,-1,TRUE)<0) continue;
+            bool active=p.at("id")==state.at("owner");
+            if(active) label=L"当前 · "+label;
+            auto row=SendMessageW(list,LB_ADDSTRING,0,(LPARAM)label.c_str());
+            if(row<0) continue;
+            SendMessageW(list,LB_SETITEMDATA,row,i);
+            if(active) selected=int(row);
+        }
+        auto count=SendMessageW(list,LB_GETCOUNT,0,0);
+        SendMessageW(list,LB_SETCURSEL,selected,0);
+        SendMessageW(list,WM_SETREDRAW,TRUE,0);
+        InvalidateRect(list,nullptr,TRUE);
+        EnableWindow(GetDlgItem(h,IDOK),count>0);
+        SetDlgItemTextW(h,813,count?L"双击或按回车切换":L"没有匹配的账号");
+        if(m==WM_INITDIALOG){
+            SendDlgItemMessageW(h,811,EM_SETLIMITTEXT,128,0);
+            if(smoke){
+                SetDlgItemTextW(h,811,L"lEGaCy");
+                PostMessageW(h,WM_COMMAND,IDOK,0);
+            }
+        }
+        return TRUE;
+    }
+    if(m!=WM_COMMAND) return FALSE;
+    if(LOWORD(wp)==IDCANCEL){EndDialog(h,0);return TRUE;}
+    if(LOWORD(wp)==IDOK || (LOWORD(wp)==812 && HIWORD(wp)==LBN_DBLCLK)){
+        auto row=SendMessageW(list,LB_GETCURSEL,0,0);
+        if(row>=0) EndDialog(h,1+SendMessageW(list,LB_GETITEMDATA,row,0));
+        else if(smoke) EndDialog(h,0);
+        return TRUE;
+    }
+    return FALSE;
 }
 struct BackupPrompt {
     bool save;
@@ -1252,7 +1346,7 @@ INT_PTR CALLBACK preferencesDialog(HWND dialog,UINT m,WPARAM wp,LPARAM lp){
 void action(int id,int code){
     if(busy){
         if(id==Follow && operation=="send"){followStream(!following);return;}
-        if((id==Send && operation=="send") || ((id==Fetch || id==ModelList) && operation=="models")){stop=true;set(Status,"正在停止…");}
+        if((id==Send && operation=="send") || (id==Fetch && operation=="probe") || (id==ModelList && operation=="models")){stop=true;set(Status,"正在停止…");}
         return;
     }
     auto owner=from(state,"owner"),chat=from(state,"chat");
@@ -1413,21 +1507,44 @@ void action(int id,int code){
     case Add:editor(false);break;
     case Edit:editor(true);break;
     case Back:settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();set(Status,"");break;
-    case Fetch:begin({{"op","models"},{"owner",editing}});break;
-    case Save:
+    case Fetch:case Save:{
         if(value(Key).empty() && (editing.empty() || !current().value("ready",false))){set(Status,"请填写 API Key");return;}
-        begin({{"op","save"},{"owner",editing},{"name",value(Name)},{"model",value(Model)},
-               {"key",value(Key)},{"proxy",value(Proxy)},{"auth",value(Proxy).empty()?"":value(Auth)},
-               {"clearAuth",msg(ClearAuth,BM_GETCHECK)==BST_CHECKED}});break;
+        Json cmd={{"op",id==Fetch?"probe":"save"},{"owner",editing},{"key",value(Key)},{"proxy",value(Proxy)},
+                  {"auth",value(Auth)},{"clearAuth",msg(ClearAuth,BM_GETCHECK)==BST_CHECKED}};
+        if(id==Save){
+            if(editing.empty() && !confirmSwitch(value(Name))) break;
+            cmd["name"]=value(Name);cmd["model"]=value(Model);
+            if(!editing.empty()) cmd["chat"]=chat;
+        }
+        begin(std::move(cmd));break;
+    }
+    case Route:
+        if(settings && code==CBN_SELCHANGE){
+            auto index=msg(Route,CB_GETCURSEL);
+            auto proxy=value(Proxy);
+            auto pos=proxy.find("://");
+            auto host=pos==Text::npos?proxy:proxy.substr(pos+3);
+            auto next=index==0?Text{}:(index==1?"http://":"socks5h://")+host;
+            if(next!=proxy) set(Proxy,next);
+            if(index>0){SetFocus(controls[Proxy]);msg(Proxy,EM_SETSEL,-1,-1);}
+        }
+        break;
+    case Proxy:case Key:case Auth:case ClearAuth:
+        if(!settings || code!=(id==ClearAuth?BN_CLICKED:EN_CHANGE)) break;
+        if(id==Proxy){
+            syncRoute();
+            msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);
+            if(GetWindowTextLengthW(controls[Auth])) set(Auth,"");
+        }
+        if(id==ClearAuth && msg(ClearAuth,BM_GETCHECK)==BST_CHECKED) set(Auth,"");
+        if(id==Auth && GetWindowTextLengthW(controls[Auth])) msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);
+        clearPreviewModels();
+        set(Status,"连接设置已更改，可重新测试。测试不会保存设置。");
+        if(id==Key || id==Proxy) updateConnectionButtons();
+        break;
     case Logout:
         if(!editing.empty() && confirm(L"清除此账号的 API Key 和代理认证？本地对话将保留。"))
             begin({{"op","logout"},{"owner",editing}});
-        break;
-    case ClearAuth:
-        if(code==BN_CLICKED && msg(ClearAuth,BM_GETCHECK)==BST_CHECKED) set(Auth,"");
-        break;
-    case Auth:
-        if(code==EN_CHANGE && !value(Auth).empty()) msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);
         break;
     case Remove:
         if(confirm(L"永久删除此账号、用量统计及全部本地对话？")) begin({{"op","deleteAccount"},{"owner",editing}});
@@ -1462,11 +1579,14 @@ void action(int id,int code){
                                  {"password",prompt.password},{"originals",prompt.originals}},file);
         break;
     }
+    case FindAccount:{
+        auto result=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(810),win,accountDialog,0);
+        if(result>0) switchAccount(size_t(result-1));
+        break;
+    }
     case Accounts:
-        if(code==CBN_SELCHANGE){
-            int index=int(msg(Accounts,CB_GETCURSEL));
-            if(index>=0) begin({{"op","view"},{"owner",state.at("accounts").at(index).at("id")}});
-        } break;
+        if(code==CBN_SELENDOK) switchAccount(size_t(msg(Accounts,CB_GETCURSEL)));
+        break;
     case FolderList:case Organize:{
         if(owner.empty() || !state.contains("folders")) break;
         Json cmd={{"op","organize"},{"owner",owner},{"chat",chat},{"folder",from(state,"folder")},
@@ -1533,7 +1653,7 @@ void action(int id,int code){
 void initialize(){
     dpi=int(GetDpiForWindow(win));
     create(Accounts,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
-    button(Add,L"添加账号");button(Edit,L"编辑账号");button(Preferences,L"偏好…");button(UsageButton,L"用量…");
+    button(Add,L"添加");button(Edit,L"编辑");button(FindAccount,L"搜索…");button(Preferences,L"偏好…");button(UsageButton,L"用量…");
     create(FolderList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
     button(Organize,L"整理…");
     create(History,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,true);
@@ -1565,12 +1685,14 @@ void initialize(){
     create(ModelLabel,L"STATIC",L"新对话的模型 ID");
     for(int id:{Name,Key,Proxy}) create(id,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL|(id==Key?ES_PASSWORD:0),true);
     create(Model,L"COMBOBOX",L"",CBS_DROPDOWN|CBS_AUTOHSCROLL|WS_TABSTOP|WS_VSCROLL);
-    button(Fetch,L"获取模型");button(Save,L"保存账号");button(Back,L"取消");button(Remove,L"删除账号");
+    button(Fetch,L"测试连接并获取模型");button(Save,L"保存账号");button(Back,L"取消");button(Remove,L"删除账号");
     create(AuthLabel,L"STATIC",L"代理认证（可选）    用户名:密码，留空沿用同一代理的已保存认证");
     create(Auth,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL|ES_PASSWORD,true);
     create(ClearAuth,L"BUTTON",L"清除原认证",WS_TABSTOP|BS_AUTOCHECKBOX);
     button(Logout,L"退出账号");
-    create(Hint,L"STATIC",L"使用独立计费的 Grok API Key。密钥通过 Windows DPAPI 保护，导出时会排除。\r\n认证信息在到达代理前可能以明文传输。请仅使用可信代理。");
+    create(Route,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP);
+    for(auto label:{L"直连",L"HTTP",L"SOCKS5"}) msg(Route,CB_ADDSTRING,0,(LPARAM)label);
+    create(Hint,L"STATIC",L"使用独立计费的 Grok API Key。密钥通过 Windows DPAPI 保护，导出时会排除。\r\n切换地址或协议后请重新填写认证。认证可能明文传输，请仅使用可信代理。");
     setFont();layout();
 }
 LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM a,LPARAM b){
@@ -1634,10 +1756,18 @@ int launch(HINSTANCE instance,int show){
         if(!GetTempPathW(MAX_PATH,folder) || !GetTempFileNameW(folder,L"mgk",0,db)) return 4;
         path=utf8(db);
         set(Key,"test-fixture");
-        set(Proxy,"http://127.0.0.1:8888");
+        set(Proxy,"socks5h://127.0.0.1:8888");
+        set(Auth,"temporary:fixture");
+        msg(Route,CB_SETCURSEL,1);action(Route,CBN_SELCHANGE);
+        if(!value(Auth).empty() || value(Proxy)!="http://127.0.0.1:8888") return 11;
         set(Auth,"test-user:proxy-fixture");
-        action(Save,BN_CLICKED);
         MSG message;
+        action(Fetch,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        if(msg(Model,CB_GETCOUNT)!=1 || !catalog.empty() || !state.at("accounts").empty()) return 12;
+        set(Auth,"test-user:proxy-fixture");
+        if(msg(Model,CB_GETCOUNT)!=0) return 13;
+        action(Save,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         bool saved=from(current(),"name")=="中文 😃" && current().value("ready",false) &&
                    from(current(),"proxy")=="http://127.0.0.1:8888" && value(Key).empty() && value(Auth).empty();
@@ -1811,6 +1941,12 @@ int launch(HINSTANCE instance,int show){
         saved=saved && following;
         busy=false;
         saved=saved && value(Log).find("中文回复")!=Text::npos;
+        switchAccount(0);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && from(current(),"name")=="中文 😃";
+        action(FindAccount,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && from(current(),"name")=="Legacy" && run(path,R"({"op":"view"})",protect,{},stop).at("owner")==state.at("owner");
         auto data=run(path,R"({"op":"export"})",protect,{},stop);
         DeleteFileW(db);
         DestroyWindow(win);DeleteObject(font);
@@ -1832,6 +1968,8 @@ int launch(HINSTANCE instance,int show){
             continue;
         }
         if(m.message==WM_KEYDOWN && !settings && !busy && (GetKeyState(VK_CONTROL)&0x8000)){
+            if(m.wParam=='K'){action(FindAccount,0);continue;}
+            if(m.wParam>='1' && m.wParam<='9'){switchAccount(size_t(m.wParam-'1'));continue;}
             if(m.wParam=='U'){action(UsageButton,0);continue;}
             if(m.wParam==VK_OEM_COMMA){action(Preferences,0);continue;}
             if(m.wParam=='B'){action(Bookmarks,0);continue;}

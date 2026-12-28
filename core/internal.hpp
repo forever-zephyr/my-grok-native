@@ -30,22 +30,29 @@ inline Text trim(const Text& s) {
     return pos == Text::npos ? "" : s.substr(pos, s.find_last_not_of(" \r\n\t") - pos + 1);
 }
 constexpr auto alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+inline Text proxyAddress(const Json& j) {
+    auto proxy=trim(field(j,"proxy",320,true));
+    if (proxy.empty()) return proxy;
+    constexpr auto help = "代理请填 http://主机:端口 或 socks5h://主机:端口，不含密码";
+    require(proxy.rfind("http://",0)==0 || proxy.rfind("socks5h://",0)==0, help);
+    auto start = proxy.find("//")+2, end = proxy.rfind(':');
+    require(end > start, help);
+    auto host = proxy.substr(start,end-start), port = proxy.substr(end+1);
+    require(host.size()<=253 && host.find_first_not_of(Text(alphabet)+".-")==Text::npos &&
+            host.front()!='.' && host.back()!='.' && host.find("..")==Text::npos, help);
+    require(!port.empty() && port.size()<=5 && port.find_first_not_of("0123456789")==Text::npos &&
+            std::stoi(port)>0 && std::stoi(port)<=65535, help);
+    return proxy;
+}
+inline Text routeName(const Text& proxy){
+    return proxy.empty()?"直连":proxy.rfind("socks5h://",0)==0?"SOCKS5":"HTTP";
+}
 struct Profile {
     Text name, model, proxy;
     explicit Profile(const Json& j) : name(trim(field(j,"name",96))), model(trim(field(j,"model",128))),
-                                      proxy(trim(field(j,"proxy",320,true))) {
+                                      proxy(proxyAddress(j)) {
         require(name.find_first_of("\r\n\t") == Text::npos, "账号名称不能换行");
         require(model.find_first_not_of(Text(alphabet)+"-_.:") == Text::npos, "请填写有效的模型 ID");
-        if (proxy.empty()) return;
-        constexpr auto help = "代理请填 http://主机:端口 或 socks5h://主机:端口，不含密码";
-        require(proxy.rfind("http://",0)==0 || proxy.rfind("socks5h://",0)==0, help);
-        auto start = proxy.find("//")+2, end = proxy.rfind(':');
-        require(end > start, help);
-        auto host = proxy.substr(start,end-start), port = proxy.substr(end+1);
-        require(host.size()<=253 && host.find_first_not_of(Text(alphabet)+".-")==Text::npos &&
-                host.front()!='.' && host.back()!='.' && host.find("..")==Text::npos, help);
-        require(!port.empty() && port.size()<=5 && port.find_first_not_of("0123456789")==Text::npos &&
-                std::stoi(port)>0 && std::stoi(port)<=65535, help);
     }
 };
 inline void checkKey(const Text& key) {
@@ -65,6 +72,8 @@ struct Db {
         exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;"
              "CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
              "name TEXT UNIQUE NOT NULL,model TEXT NOT NULL,proxy TEXT NOT NULL,secret BLOB);"
+             "CREATE TABLE IF NOT EXISTS active_account(slot INTEGER PRIMARY KEY CHECK(slot=1),"
+             "owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS favorites(owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,"
              "model TEXT NOT NULL, PRIMARY KEY(owner,model));"
              "CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"

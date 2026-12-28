@@ -128,6 +128,14 @@ void https(const Request& request,const Sink& sink,const std::atomic_bool& cance
     if(call.failure) std::rethrow_exception(call.failure);
     long code=0;
     curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);
+    if(!request.proxy.empty()){
+        long tunnel=0;
+        curl_easy_getinfo(h,CURLINFO_HTTP_CONNECTCODE,&tunnel);
+        if(tunnel==407 || code==407) throw Error{"HTTP 代理要求认证，请核对代理用户名和密码"};
+        if(tunnel>=400) throw Error{"代理未能建立隧道，HTTP "+std::to_string(tunnel)};
+        if(rc==CURLE_COULDNT_RESOLVE_PROXY) throw Error{"无法解析代理地址，请检查主机名",true};
+        if(rc==CURLE_PROXY) throw Error{"代理握手失败，请核对协议、端口和认证信息"};
+    }
     if(code==401 || code==403) throw Error{"请检查 API Key 和访问权限"};
     if(code==429) throw Error{"请求受限，请检查额度或稍后重试",true};
     if(code==408 || code==500 || code==502 || code==503 || code==504)

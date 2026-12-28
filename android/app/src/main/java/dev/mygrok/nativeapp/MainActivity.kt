@@ -18,13 +18,10 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
@@ -234,17 +231,16 @@ class Client(app: Application) : AndroidViewModel(app) {
     }
 
     init { execute(command("view")) }
-    override fun onCleared() { flushDraft(); reader.stop(); if (busy == "send" || busy == "models") bridge.cancel() }
+    override fun onCleared() { flushDraft(); reader.stop(); if (busy in listOf("send", "models", "probe")) bridge.cancel() }
     fun cancel() = bridge.cancel()
     fun edit(p: JSONObject?) {
         editing = p
-        models = emptyList()
         panel = "edit"
     }
     fun view(id: String = owner, thread: String = "", page: Int = 0) =
         execute(command("view", id, thread).put("page", page))
 
-    fun execute(cmd: JSONObject, uri: Uri? = null) {
+    fun execute(cmd: JSONObject, uri: Uri? = null, onProbe: ((JSONObject) -> Unit)? = null) {
         if (busy.isNotEmpty()) return
         val op = cmd.getString("op")
         val writing = op == "export" || op == "transcript" || op == "attachment"
@@ -304,6 +300,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                         state = updated
                         panel = ""
                     }
+                    op == "probe" -> onProbe?.invoke(result)
                     op == "models" -> {
                         val ids = result.getJSONArray("models")
                         models = List(ids.length()) { ids.getString(it) }
@@ -331,8 +328,9 @@ class Client(app: Application) : AndroidViewModel(app) {
                     op == "transcript" -> { panel = ""; error = "已保存 Markdown 明文对话" }
                     op == "export" -> { panel = ""; error = "已导出，文件不含 API Key" }
                     else -> {
-                        val accountChanged = op == "save" || op == "logout" || owner != result.optString("owner")
-                        if (accountChanged) {
+                        val accountChanged = owner != result.optString("owner") ||
+                            (op == "logout" && cmd.optString("owner") == owner)
+                        if (accountChanged || (op == "save" && cmd.optString("owner") == owner)) {
                             models = emptyList()
                             usage = JSONObject()
                         }
@@ -478,7 +476,7 @@ class MainActivity : ComponentActivity() {
                 val model = vm.state.optString("model").ifBlank { active.getString("model") }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton({vm.panel="models"}, enabled=idle, modifier=Modifier.weight(1f)) {
-                        Text(model + if (active.getString("proxy").isBlank()) "  ·  直连 ▾" else "  ·  独立代理 ▾",
+                        Text(model + "  ·  " + active.getString("route") + " ▾",
                             maxLines=1, overflow=TextOverflow.Ellipsis)
                     }
                     if (!sending && turns.isNotEmpty() && awayFromEnd) {
@@ -632,14 +630,7 @@ class MainActivity : ComponentActivity() {
                             FilledTonalButton({ vm.panel = "preferences" }, enabled = idle) { Text("外观与快捷开场") }
                             FilledTonalButton({ vm.loadUsage() }, enabled = idle) { Text("用量统计") }
                         }
-                        vm.accounts.forEach { p ->
-                            val marked = if (p.getString("id") == vm.owner && vm.chat.isEmpty())
-                                vm.draft.isNotEmpty() else p.optBoolean("hasDraft")
-                            Entry(p.getString("name"), (if (marked) "新对话有草稿 · " else "") +
-                                (if(p.optBoolean("ready")) p.getString("model") else "待填写 API Key"),
-                                {vm.view(p.getString("id"))},"编辑",{vm.edit(p)},idle)
-                        }
-                        Button({vm.edit(null)},enabled=idle) { Text("添加账号") }
+                        AccountList(vm, idle)
                         Text("支持 Native JSON 和旧版 My Grok ZIP。保留问答版本，可选恢复旧附件。",style=MaterialTheme.typography.bodySmall)
                         Text("备份可加密，含对话、提示词及代理地址，不含密钥。导入会追加账号，重名自动编号。",style=MaterialTheme.typography.bodySmall)
                         Row {
@@ -652,15 +643,19 @@ class MainActivity : ComponentActivity() {
                     "edit" -> Editor(vm, idle)
                     else -> {
                         Text(when(vm.panel) {
-                            "deleteAccount" -> "删除账号、用量统计及全部本地对话？"
-                            "logout" -> "清除此账号的 API Key 和代理密码？本地对话将保留。"
+                            "deleteAccount" -> "删除「${vm.editing?.getString("name")}」、用量统计及全部本地对话？"
+                            "logout" -> "清除「${vm.editing?.getString("name")}」的 API Key 和代理密码？本地对话将保留。"
                             else -> "永久删除此对话？"
                         })
                         Row {
                             TextButton({vm.panel=""},enabled=idle){Text("取消")}
                             Button({
                                 val id=vm.editing!!.getString("id")
-                                vm.execute(if(vm.panel!="deleteChat") command(vm.panel,id) else command(vm.panel,vm.owner,id))
+                                val cmd = if (vm.panel == "deleteChat") command(vm.panel, vm.owner, id)
+                                    else command(vm.panel, id).apply {
+                                        if (id != vm.owner) put("returnOwner", vm.owner).put("chat", vm.chat)
+                                    }
+                                vm.execute(cmd)
                             },enabled=idle){Text(if(vm.panel=="logout") "确认退出" else "确认删除")}
                         }
                     }
@@ -690,59 +685,5 @@ class MainActivity : ComponentActivity() {
             SelectionContainer { Text(q,Modifier.padding(16.dp), style = vm.readingStyle()) }
         }
         SelectionContainer { Text(a, style = vm.readingStyle()) }
-    }
-}
-@Composable private fun Entry(title:String,subtitle:String,open:()->Unit,label:String,action:()->Unit,idle:Boolean) {
-    Surface(onClick=open,enabled=idle,shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh){
-        Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
-            Column(Modifier.weight(1f)){
-                Text(title,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
-                Text(subtitle,style=MaterialTheme.typography.bodySmall)
-            }
-            TextButton(action,enabled=idle){Text(label)}
-        }
-    }
-}
-@Composable private fun Editor(vm:Client,idle:Boolean) {
-    val p=vm.editing
-    var name by remember { mutableStateOf(p?.getString("name").orEmpty()) }
-    var model by remember { mutableStateOf(p?.getString("model")?:"grok-4.7") }
-    var proxy by remember { mutableStateOf(p?.getString("proxy").orEmpty()) }
-    var key by remember { mutableStateOf("") }
-    var auth by remember { mutableStateOf("") }
-    var clear by remember { mutableStateOf(false) }
-    val full=Modifier.fillMaxWidth()
-    Text(if(p==null)"添加账号" else "账号设置",style=MaterialTheme.typography.headlineSmall)
-    OutlinedTextField(name,{name=it},full,label={Text("账号名称")},singleLine=true)
-    OutlinedTextField(key,{key=it},full,label={Text(if(p?.optBoolean("ready")==true)"API Key（留空保留）" else "API Key")},
-        singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),visualTransformation=PasswordVisualTransformation())
-    OutlinedTextField(proxy,{proxy=it},full,label={Text("代理（留空直连）")},singleLine=true,
-        supportingText={Text("http://主机:端口 或 socks5h://主机:端口")})
-    if(proxy.isNotBlank()) {
-        OutlinedTextField(auth,{auth=it},full,label={Text("代理认证 · 用户名:密码（可选）")},
-            supportingText={Text("留空沿用同一代理的认证。密码到达代理前可能以明文传输，请仅使用可信代理。")},
-            singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),visualTransformation=PasswordVisualTransformation())
-        if(p!=null && auth.isBlank()) Row(verticalAlignment=Alignment.CenterVertically) {
-            Checkbox(clear,{clear=it})
-            Text("清除原代理认证")
-        }
-    }
-    OutlinedTextField(model,{model=it},full,label={Text("新对话的模型 ID")},singleLine=true)
-    if(p?.optBoolean("ready")==true) {
-        if(vm.busy=="models") TextButton(vm::cancel){Text("停止加载")}
-        else TextButton({vm.execute(command("models",p.getString("id")))},enabled=idle){Text("按已保存的配置获取模型")}
-        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            items(vm.models){id->FilterChip(id==model,{model=id},{Text(id)})}
-        }
-    }
-    Row {
-        Button({vm.execute(command("save",p?.getString("id").orEmpty()).put("name",name).put("model",model)
-            .put("proxy",proxy).put("key",key).put("auth",if(proxy.isBlank()) "" else auth).put("clearAuth",clear))},enabled=idle && name.isNotBlank() && model.isNotBlank() &&
-            (key.isNotBlank() || p?.optBoolean("ready")==true)){Text("保存账号")}
-        TextButton({vm.panel=""},enabled=idle){Text("取消")}
-    }
-    if(p!=null) Row {
-        if(p.optBoolean("ready")) TextButton({vm.panel="logout"},enabled=idle){Text("退出账号")}
-        TextButton({vm.panel="deleteAccount"},enabled=idle){Text("删除账号")}
     }
 }

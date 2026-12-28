@@ -1,5 +1,6 @@
 #include "internal.hpp"
 #include "inputs.hpp"
+#include "accounts.hpp"
 #include "versions.hpp"
 #include "context.hpp"
 #include "folders.hpp"
@@ -282,6 +283,11 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             return {{"backup",std::move(file)}};
         }
         if(op=="view") return snapshot(d,owner,chat,page,j.value("search",""),j.value("before",""));
+        if(op=="probe"){
+            auto req=editedConnection(d,owner,j,proxyAddress(j),vault);
+            checkKey(req.key);
+            return fetchModels(req,send,cancel);
+        }
         if(op=="send" || op=="models") {
             Request req;
             Text model;
@@ -289,26 +295,11 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 Query p(d,"SELECT model,proxy,secret FROM profiles WHERE id=?",{owner});
                 require(p.next(),"请先添加账号");
                 model=p.get(0); req.proxy=p.get(1);
-                require(!p.get(2).empty(),"请先为此账号填写 API Key");
-                auto saved=vault(false,owner,p.get(2));
-                if(saved.rfind("v1\n",0)==0) {
-                    auto data=parse(saved.substr(3));
-                    req.key=field(data,"key",4096);
-                    if(data.at("proxy")==req.proxy) req.proxyAuth=field(data,"auth",512,true);
-                } else req.key=saved;
+                fillSavedCredentials(req,owner,p.get(2),!req.proxy.empty(),vault);
                 checkKey(req.key);
             }
             if(cancel) throw Error{"已停止"};
-            if(op=="models") {
-                req.models=true;
-                Text body;
-                send(req,[&](const Text& s){require(body.size()+s.size()<=2*1024*1024);body+=s;},cancel);
-                auto result=parse(body);
-                std::set<Text> ids;
-                for(auto& m:array(result,"data")) ids.insert(field(m,"id",128));
-                require(!ids.empty(),"没有可用模型");
-                return {{"models",ids}};
-            }
+            if(op=="models") return fetchModels(req,send,cancel);
             auto q=field(j,"text",65536,!files.empty());
             if(trim(q).empty()) q="请分析所附内容。";
             Text anchor=j.value("fork","");
@@ -384,40 +375,23 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             d.exec("BEGIN IMMEDIATE");
             if(op=="save") {
                 Profile p(j);
-                auto key=trim(field(j,"key",4096,true));
-                auto auth=j.value("auth","");
-                require(auth.size()<=512 && std::all_of(auth.begin(),auth.end(),[](unsigned char c){
-                    return c>=32 && c!=127;
-                }),"代理认证格式无效");
-                if(!auth.empty()) {
-                    auto sep=auth.find(':');
-                    require(!p.proxy.empty() && sep>0 && sep!=Text::npos && sep+1<auth.size(),
-                            "请填写代理地址及 用户名:密码");
-                }
+                auto req=editedConnection(d,owner,j,p.proxy,vault);
                 if(owner.empty()) owner=addProfile(d,p);
                 else {
-                    auto secret=Query(d,"SELECT secret FROM profiles WHERE id=?",{owner}).one();
-                    if(!secret.empty() && (key.empty() || (auth.empty() && !j.value("clearAuth",false)))) {
-                        auto saved=vault(false,owner,secret);
-                        if(saved.rfind("v1\n",0)==0) {
-                            auto data=parse(saved.substr(3));
-                            if(key.empty()) key=field(data,"key",4096);
-                            if(auth.empty() && !j.value("clearAuth",false) && data.at("proxy")==p.proxy)
-                                auth=field(data,"auth",512,true);
-                        } else if(key.empty()) key=saved;
-                    }
                     Query(d,"UPDATE profiles SET name=?,model=?,proxy=? WHERE id=? RETURNING id",
                           {p.name,p.model,p.proxy,owner}).one();
                 }
-                if(!key.empty()) {
-                    checkKey(key);
+                if(!req.key.empty()) {
+                    checkKey(req.key);
                     Query update(d,"UPDATE profiles SET secret=? WHERE id=?");
-                    Json bundle={{"key",key},{"proxy",p.proxy},{"auth",auth}};
+                    Json bundle={{"key",req.key},{"proxy",p.proxy},{"auth",req.proxyAuth}};
                     update.blob(1,vault(true,owner,"v1\n"+bundle.dump()));
                     require(sqlite3_bind_text(update.stmt.get(),2,owner.data(),int(owner.size()),SQLITE_TRANSIENT)==SQLITE_OK);
                     update.next();
                 }
-                chat.clear();
+            } else if(op=="activate"){
+                require(!owner.empty() && chat.empty(),"请选择账号");
+                Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
             } else if(op=="import") {
                 require(j.at("backup").dump().size()<=MaxFile);
                 owner=restore(d,j.at("backup"),stats); chat.clear();
@@ -466,6 +440,15 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 Query(d,"DELETE FROM profiles WHERE id=? RETURNING id",{owner}).one();
                 owner.clear(); chat.clear();
             } else throw Error{"未知操作"};
+        }
+        // Editing an inactive account must not move the foreground conversation.
+        if((op=="save" || op=="logout" || op=="deleteAccount") && j.contains("returnOwner")){
+            owner=field(j,"returnOwner",32);
+            chat=j.value("chat","");
+        }
+        if(op=="save" || op=="activate" || op=="import" || op=="logout" || op=="deleteAccount"){
+            if(!owner.empty()) Query(d,"INSERT INTO active_account(slot,owner) VALUES(1,?) "
+                                       "ON CONFLICT(slot) DO UPDATE SET owner=excluded.owner",{owner}).next();
         }
         auto result=(op=="version" || op=="context" || op=="organize" || op=="deleteTurn")?snapshot(d,owner,chat,page,j.value("search",""),j.value("before","")):
                                   snapshot(d,owner,chat,0);

@@ -15,6 +15,12 @@ class ClientTest {
         ui.onNodeWithText("添加账号").assertIsEnabled().performClick()
         ui.onNodeWithText("账号名称").performTextInput("Testing")
         ui.onNodeWithText("API Key").performTextInput("test-fixture")
+        // An incomplete proxy is rejected by the shared parser before transport.
+        ui.onNodeWithText("HTTP").performScrollTo().performClick()
+        ui.onNodeWithText("测试连接并获取模型").performScrollTo().assertIsEnabled().performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithText("代理请填", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("知道了").performClick()
+        ui.onNodeWithText("直连").performScrollTo().performClick()
         ui.onNodeWithText("保存账号").performScrollTo().performClick()
         ui.waitUntil(15000) {ui.onAllNodesWithText("Testing").fetchSemanticsNodes().isNotEmpty()}
         val client = ui.runOnIdle { androidx.lifecycle.ViewModelProvider(ui.activity)[Client::class.java] }
@@ -203,10 +209,27 @@ class ClientTest {
         ui.runOnIdle {
             Assert.assertEquals("", client.draft)
             client.draft = "private-draft"
-            client.view(view.getString("owner"))
+            client.tools = setOf("web_search")
         }
-        ui.waitUntil(15000) { client.busy.isEmpty() }
+        val currentName = ui.runOnIdle { client.current!!.getString("name") }
+        ui.onNodeWithText(currentName).performClick()
+        val search = ui.onNodeWithText("搜索账号、模型或连接方式")
+        search.performScrollTo().performTextInput("no-match")
+        ui.onNodeWithText("没有匹配的账号").assertExists()
+        search.performTextReplacement("TESTING")
+        ui.onNodeWithText("Testing").performScrollTo().performClick()
+        ui.onNodeWithText("取消").performClick()
         ui.runOnIdle {
+            Assert.assertEquals("private-draft", client.draft)
+            Assert.assertTrue("web_search" in client.tools)
+        }
+        ui.onNodeWithText("Testing").performScrollTo().performClick()
+        ui.onNodeWithText("继续切换").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.owner == view.getString("owner") }
+        val reopened = JSONObject(b.invoke(path, command("view").toString().encodeToByteArray())!!.decodeToString())
+        Assert.assertEquals(view.getString("owner"), reopened.getString("owner"))
+        ui.runOnIdle {
+            Assert.assertTrue(client.tools.isEmpty())
             Assert.assertEquals(starter, client.draft)
             client.view(pinned.getString("owner"), pinned.getString("chat"))
         }

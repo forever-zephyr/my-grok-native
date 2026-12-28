@@ -32,11 +32,15 @@ Text transcript(Db& d,const Text& owner,const Text& chat) {
 Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,const Text& before) {
     require(search.size()<=256,"搜索内容过长");
     Json accounts=Json::array(), chats=Json::array(), messages=Json::array();
+    if(owner.empty()){
+        Query selected(d,"SELECT owner FROM active_account WHERE slot=1");
+        if(selected.next()) owner=selected.get(0);
+    }
     Query rows(d,"SELECT id,name,model,proxy,secret IS NOT NULL,EXISTS(SELECT 1 FROM drafts WHERE owner=profiles.id AND chat IS NULL) FROM profiles ORDER BY rowid");
     while(rows.next()) {
         if(owner.empty()) owner=rows.get(0);
         accounts.push_back({{"id",rows.get(0)},{"name",rows.get(1)},{"model",rows.get(2)},
-                            {"proxy",rows.get(3)},{"hasDraft",rows.get(5)=="1"},{"ready",rows.get(4)=="1"}});
+                            {"proxy",rows.get(3)},{"route",routeName(rows.get(3))},{"hasDraft",rows.get(5)=="1"},{"ready",rows.get(4)=="1"}});
     }
     if (!owner.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
     auto folder=selectedFolder(d,owner);
