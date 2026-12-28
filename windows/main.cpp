@@ -21,7 +21,7 @@ using namespace native;
 using Wide = std::wstring;
 namespace fs = std::filesystem;
 enum Control {
-    Accounts=100, Add, Edit, Preferences, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
+    Accounts=100, Add, Edit, Preferences, UsageButton, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
     Header, Log, Draft, Send, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
     SwitchModel, Favorite, Earlier, Latest, FindMessage, CloseFind, Bookmarks, Outline, Follow, MoreTurn, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, End
@@ -244,7 +244,7 @@ void layout(){
         EnableWindow(controls[Fetch],!editing.empty() && (!busy || operation=="models"));
     } else {
         int side=248,x=side+26;
-        place(Accounts,14,16,side,320);
+        place(Accounts,14,16,173,320);place(UsageButton,193,14,69,32);
         place(Add,14,55,83,34);place(Edit,103,55,83,34);place(Preferences,192,55,70,34);
         EnableWindow(controls[Preferences],!busy && state.contains("preferences") && !from(state,"owner").empty());
         place(NewChat,14,101,120,36);place(ChatSettings,142,101,120,36);
@@ -315,7 +315,7 @@ void layout(){
             EnableWindow(controls[id],!busy && !from(state,"chat").empty());
         EnableWindow(controls[CancelFork],!busy && !anchor.empty());
         EnableWindow(controls[ModelList],any && (!busy || operation=="models"));
-        for(int id:{Edit,FolderList,Organize,NewChat,ChatSettings,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite,Attach,ToolsButton,Dictate}) EnableWindow(controls[id],!busy && any);
+        for(int id:{Edit,UsageButton,FolderList,Organize,NewChat,ChatSettings,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite,Attach,ToolsButton,Dictate}) EnableWindow(controls[id],!busy && any);
         EnableWindow(controls[Send],any && (!busy || operation=="send"));
         EnableWindow(controls[DeleteChat],!busy && !from(state,"chat").empty());
         EnableWindow(controls[Prev],!busy && state.at("page").get<int>()>0);
@@ -550,6 +550,7 @@ void begin(Json cmd,fs::path file={}){
         PostMessageW(win,Finished,0,0);
     });
 }
+void showUsage(const Json& report);
 void showIndex(const Json& index);
 void action(int id,int code);
 void finish(){
@@ -580,6 +581,13 @@ void finish(){
         render();
         msg(TurnList,CB_SETCURSEL,selected);
         set(Status,"已保存当前账号的外观与快捷开场");
+    }else if(operation=="usage" || operation=="clearUsage"){
+        auto report=std::move(completed);
+        completed=Json::object();
+        layout();
+        set(Status,operation=="clearUsage"?"已清空当前账号的本机统计":"仅统计本机成功保存的回复");
+        showUsage(report);
+        return;
     }else if(operation=="index"){
         auto index=std::move(completed);
         completed=Json::object();
@@ -883,6 +891,74 @@ void findMessage(int control){
     cmd["query"]=query;
     begin(cmd);
 }
+Wide usageLine(const Json& row){
+    auto replies=row.at("replies").get<int64_t>();
+    auto metric=[&](const char* key,const char* count)->Wide{
+        const auto known=row.at(count).get<int64_t>();
+        if(!known) return L"—";
+        auto number=std::to_wstring(row.at(key).get<int64_t>());
+        for(int pos=int(number.size())-3;pos>0;pos-=3) number.insert(pos,L",");
+        return number+(known==replies?L"":L"（部分）");
+    };
+    return metric("tokens","totals")+L" tokens   ·   输入 "+metric("prompt","inputs")+
+           L"   ·   输出 "+metric("completion","outputs")+L"\r\n共 "+std::to_wstring(replies)+
+           L" 条回复，"+std::to_wstring(row.at("totals").get<int64_t>())+L" 条有总量";
+}
+constexpr int usageDays[]={1,7,30,0};
+bool smokeUsage=false;
+INT_PTR CALLBACK usageDialog(HWND dialog,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_INITDIALOG){
+        const auto& report=*reinterpret_cast<const Json*>(lp);
+        SetWindowTextW(dialog,wide("本机用量 · "+from(report,"name")).c_str());
+        for(auto label:{L"今天",L"近 7 天",L"近 30 天",L"全部"})
+            SendDlgItemMessageW(dialog,771,CB_ADDSTRING,0,(LPARAM)label);
+        for(int i=0;i<4;++i) if(report.at("days")==usageDays[i])
+            SendDlgItemMessageW(dialog,771,CB_SETCURSEL,i,0);
+        for(auto label:{L"按模型",L"按日期"}) SendDlgItemMessageW(dialog,772,CB_ADDSTRING,0,(LPARAM)label);
+        SendDlgItemMessageW(dialog,772,CB_SETCURSEL,report.at("daily").get<bool>(),0);
+        const int page=report.at("page").get<int>();
+        SetDlgItemTextW(dialog,773,(L"第 "+std::to_wstring(page+1)+L" 页").c_str());
+        const auto& summary=report.at("summary");
+        Wide text=summary.at("replies")==0?L"这个时段还没有记录":L"合计    "+usageLine(summary);
+        for(const auto& row:report.at("items"))
+            text+=L"\r\n\r\n"+wide(from(row,"label"))+L"\r\n"+usageLine(row);
+        SetDlgItemTextW(dialog,774,text.c_str());
+        EnableWindow(GetDlgItem(dialog,775),page>0);
+        EnableWindow(GetDlgItem(dialog,776),report.at("more").get<bool>());
+        EnableWindow(GetDlgItem(dialog,777),summary.at("replies")!=0);
+        if(smoke){
+            wchar_t buffer[512]{};
+            GetDlgItemTextW(dialog,774,buffer,512);
+            smokeUsage=Wide(buffer).find(L"15 tokens")!=Wide::npos && Wide(buffer).find(L"another-model")!=Wide::npos;
+            PostMessageW(dialog,WM_COMMAND,IDOK,0);
+        }
+        return TRUE;
+    }
+    if(m!=WM_COMMAND) return FALSE;
+    int id=LOWORD(wp);
+    if(id==771 || id==772){
+        if(HIWORD(wp)!=CBN_SELENDOK) return FALSE;
+        auto selected=SendDlgItemMessageW(dialog,id,CB_GETCURSEL,0,0);
+        if(selected>=0 && selected<(id==771?4:2)) EndDialog(dialog,(id==771?800:810)+selected);
+        return TRUE;
+    }
+    if(id==777 && MessageBoxW(dialog,L"永久清空此账号全部时段的本机统计？对话、单条回复的用量和官方账单不受影响。",
+                              L"清空全部时段的统计",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES) return TRUE;
+    if(id==IDCANCEL || id==IDOK || (id>=775 && id<=777)){EndDialog(dialog,id);return TRUE;}
+    return FALSE;
+}
+void showUsage(const Json& report){
+    auto choice=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(770),win,usageDialog,(LPARAM)&report);
+    int days=report.at("days").get<int>(),page=0;
+    bool daily=report.at("daily").get<bool>();
+    if(choice>=800 && choice<804) days=usageDays[choice-800];
+    else if(choice==810 || choice==811) daily=choice==811;
+    else if(choice==775 || choice==776) page=report.at("page").get<int>()+(choice==775?-1:1);
+    else if(choice!=777) return;
+    begin({{"op",choice==777?"clearUsage":"usage"},{"owner",state.at("owner")},{"days",days},
+           {"daily",daily},{"page",page},{"confirmed",choice==777}});
+}
+
 void loadIndex(bool saved,int page=0){
     if(from(state,"owner").empty() || (!saved && state.at("turns").empty())) return;
     begin({{"op","index"},{"owner",state.at("owner")},{"chat",state.at("chat")},{"saved",saved},{"page",page}});
@@ -1195,6 +1271,9 @@ void action(int id,int code){
         }else set(Status,"无法朗读，请检查 Windows 语音包");
         break;
     }
+    case UsageButton:
+        if(!owner.empty()) begin({{"op","usage"},{"owner",owner}});
+        break;
     case Bookmarks:case Outline:loadIndex(id==Bookmarks);break;
     case MoreTurn:turnMenu();break;
     case FindMessage:findMessage(id);break;
@@ -1269,7 +1348,7 @@ void action(int id,int code){
         if(code==EN_CHANGE && !value(Auth).empty()) msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);
         break;
     case Remove:
-        if(confirm(L"永久删除此账号及全部本地对话？")) begin({{"op","deleteAccount"},{"owner",editing}});
+        if(confirm(L"永久删除此账号、用量统计及全部本地对话？")) begin({{"op","deleteAccount"},{"owner",editing}});
         break;
     case Import:case Export:{
         bool save=id==Export;
@@ -1372,7 +1451,7 @@ void action(int id,int code){
 void initialize(){
     dpi=int(GetDpiForWindow(win));
     create(Accounts,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
-    button(Add,L"添加账号");button(Edit,L"编辑账号");button(Preferences,L"偏好…");
+    button(Add,L"添加账号");button(Edit,L"编辑账号");button(Preferences,L"偏好…");button(UsageButton,L"用量…");
     create(FolderList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
     button(Organize,L"整理…");
     create(History,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,true);
@@ -1519,11 +1598,14 @@ int launch(HINSTANCE instance,int show){
         auto fixture=run(path,Json{{"op","send"},{"owner",state.at("owner")},{"text","test question"}}.dump(),
             protect,[](const Text&){},stop,[](const Request&,const Sink& sink,const std::atomic_bool&){
                 sink("data: {\"type\":\"response.output_text.delta\",\"delta\":\"**test answer**\"}\n\n"
-                     "data: {\"type\":\"response.completed\"}\n\n");
+                     "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":3}}}\n\n");
             });
         if(!fixture.contains("chat")) return 7;
         state=std::move(fixture);
         render();
+        action(UsageButton,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && smokeUsage && state.at("turns").size()==1;
         saved=saved && value(ChatSettings)=="上下文设置" && state.at("context").at("rounds")==3;
         action(PinChat,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
@@ -1649,6 +1731,7 @@ int launch(HINSTANCE instance,int show){
             continue;
         }
         if(m.message==WM_KEYDOWN && !settings && !busy && (GetKeyState(VK_CONTROL)&0x8000)){
+            if(m.wParam=='U'){action(UsageButton,0);continue;}
             if(m.wParam==VK_OEM_COMMA){action(Preferences,0);continue;}
             if(m.wParam=='B'){action(Bookmarks,0);continue;}
             if(m.wParam=='J'){action(Outline,0);continue;}

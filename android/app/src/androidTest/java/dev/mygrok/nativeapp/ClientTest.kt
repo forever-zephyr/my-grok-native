@@ -36,6 +36,19 @@ class ClientTest {
         ui.onNodeWithText("Translate").performScrollTo().performClick()
         ui.runOnIdle { Assert.assertEquals("Translate this", client.draft) }
         ui.onNodeWithText("Testing").performClick()
+        ui.onNodeWithText("用量统计").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "usage" }
+        ui.onNodeWithText("这个时段还没有记录").assertIsDisplayed()
+        ui.onNodeWithText("近 30 天").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.usage.optInt("days") == 30 }
+        ui.onNodeWithText("按日期").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.usage.optBoolean("daily") }
+        ui.runOnIdle {
+            Assert.assertEquals(30, client.usage.getInt("days"))
+            Assert.assertEquals("Testing", client.usage.getString("name"))
+            Assert.assertEquals("Translate this", client.draft)
+        }
+        ui.onNodeWithText("返回账号").performScrollTo().performClick()
         ui.onNodeWithText("外观与快捷开场").performClick()
         ui.onNodeWithText("还原外观与开场").performScrollTo().performClick()
         ui.onNodeWithText("确认还原").performClick()

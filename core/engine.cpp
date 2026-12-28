@@ -230,6 +230,17 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             d.exec("COMMIT");
             return result;
         }
+        if(op=="usage" || op=="clearUsage"){
+            d.exec(op=="usage"?"BEGIN":"BEGIN IMMEDIATE");
+            if(op=="clearUsage"){
+                require(j.at("confirmed")==true,"请确认清空当前账号全部用量统计");
+                Query(d,"DELETE FROM daily_usage WHERE owner=?",{owner}).next();
+                page=0;
+            }
+            auto result=usageReport(d,owner,page,j);
+            d.exec("COMMIT");
+            return result;
+        }
         if(op=="preferences"){
             d.exec("BEGIN IMMEDIATE");
             savePreferences(d,owner,j.value("reset",false)?defaultPreferences():j.at("preferences"));
@@ -368,6 +379,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 }
             }
             addTurn(d,chat,q,stream.answer,attachments.info);
+            countReply(d,owner,model,attachments.info);
         } else {
             d.exec("BEGIN IMMEDIATE");
             if(op=="save") {

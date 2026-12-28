@@ -95,6 +95,10 @@ struct Db {
              "CREATE TABLE IF NOT EXISTS preferences(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,"
              "settings TEXT NOT NULL);"
              "CREATE TABLE IF NOT EXISTS manual_scroll(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);"
+             "CREATE TABLE IF NOT EXISTS daily_usage(owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,"
+             "day TEXT NOT NULL,model TEXT NOT NULL,replies INTEGER NOT NULL,"
+             "totals INTEGER NOT NULL,tokens INTEGER NOT NULL,inputs INTEGER NOT NULL,prompt INTEGER NOT NULL,"
+             "outputs INTEGER NOT NULL,completion INTEGER NOT NULL,PRIMARY KEY(owner,day,model)) WITHOUT ROWID;"
              "CREATE TABLE IF NOT EXISTS turn_info(turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,"
              "info TEXT NOT NULL);"
              "CREATE TABLE IF NOT EXISTS variants(turn INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,"
@@ -142,6 +146,8 @@ inline Text modelId(const Json& j) {
     require(id.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos,"模型 ID 无效");
     return id;
 }
+void countReply(Db&,const Text& owner,const Text& model,const Json& info);
+Json usageReport(Db&,const Text& owner,int page,const Json&);
 Text addChat(Db&,const Text&,const Text&,const Text&);
 Text addTurn(Db&,const Text&,const Text&,const Text&,const Json& info=Json::object());
 void storeDraft(Db&,const Text& owner,const Text& chat,const Json&);

@@ -195,6 +195,11 @@ class Client(app: Application) : AndroidViewModel(app) {
         execute(command("send",owner,chat).put("text",draft).put("fork",fork)
             .put("tools",JSONArray(tools.toList())).put("files",JSONArray(files.map { it.name })))
     }
+    var usage by mutableStateOf(JSONObject())
+        private set
+    fun loadUsage(days: Int = 7, daily: Boolean = false, page: Int = 0, clear: Boolean = false) =
+        execute(command(if (clear) "clearUsage" else "usage", owner)
+            .put("days", days).put("daily", daily).put("page", page).put("confirmed", clear))
     var messageIndex by mutableStateOf(JSONObject())
         private set
     fun loadIndex(saved: Boolean, page: Int = 0) =
@@ -280,6 +285,10 @@ class Client(app: Application) : AndroidViewModel(app) {
                 }
                 when {
                     result.has("error") -> handleFailure(cmd, result)
+                    op == "usage" || op == "clearUsage" -> {
+                        usage = result
+                        panel = "usage"
+                    }
                     op == "preferences" -> {
                         val prefs = result.getJSONObject("preferences")
                         val updated = JSONObject(state, state.keys().asSequence().toList().toTypedArray())
@@ -316,7 +325,10 @@ class Client(app: Application) : AndroidViewModel(app) {
                     op == "export" -> { panel = ""; error = "已导出，文件不含 API Key" }
                     else -> {
                         val accountChanged = op == "save" || op == "logout" || owner != result.optString("owner")
-                        if (accountChanged) models = emptyList()
+                        if (accountChanged) {
+                            models = emptyList()
+                            usage = JSONObject()
+                        }
                         if (op == "send" || accountChanged || chat != result.optString("chat")) {
                             reader.stop()
                             pickerFor = null
@@ -561,7 +573,7 @@ class MainActivity : ComponentActivity() {
     }
     if (vm.panel.isNotEmpty()) {
         ModalBottomSheet(onDismissRequest={if(idle) vm.panel=""}, sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
-            val panelScroll = key(vm.panel, vm.messageIndex) { rememberScrollState() }
+            val panelScroll = key(vm.panel, vm.messageIndex, vm.usage) { rememberScrollState() }
             Column(Modifier.fillMaxWidth().verticalScroll(panelScroll).padding(horizontal=20.dp).imePadding(),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 when(vm.panel) {
@@ -601,11 +613,14 @@ class MainActivity : ComponentActivity() {
                             transcript.launch("my-grok.md")
                         },enabled=idle){Text("导出 Markdown 明文")}
                     }
+                    "usage" -> UsagePanel(vm)
                     "preferences" -> PreferencesPanel(vm)
                     "accounts" -> {
                         Text("账号与备份",style=MaterialTheme.typography.headlineSmall)
-                        if (active != null) FilledTonalButton({ vm.panel = "preferences" }, enabled = idle) {
-                            Text("外观与快捷开场")
+                        if (active != null) Row(Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton({ vm.panel = "preferences" }, enabled = idle) { Text("外观与快捷开场") }
+                            FilledTonalButton({ vm.loadUsage() }, enabled = idle) { Text("用量统计") }
                         }
                         vm.accounts.forEach { p ->
                             val marked = if (p.getString("id") == vm.owner && vm.chat.isEmpty())
@@ -627,7 +642,7 @@ class MainActivity : ComponentActivity() {
                     "edit" -> Editor(vm, idle)
                     else -> {
                         Text(when(vm.panel) {
-                            "deleteAccount" -> "删除账号及全部本地对话？"
+                            "deleteAccount" -> "删除账号、用量统计及全部本地对话？"
                             "logout" -> "清除此账号的 API Key 和代理密码？本地对话将保留。"
                             else -> "永久删除此对话？"
                         })
