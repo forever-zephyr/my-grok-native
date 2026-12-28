@@ -104,7 +104,7 @@ void applyConfiguration(Db& d,const Json& file){
     require(merged.at("accounts").size()<=256);
     change(d,before,merged);
 }
-Json syncConfiguration(Db& d,const Json& j,const std::atomic_bool& cancel){
+static Json synchronize(Db& d,const Json& j,const std::atomic_bool& cancel){
     auto action=field(j,"action",12);
     tables(d);
     if(action=="undo"){
@@ -177,5 +177,40 @@ Json syncConfiguration(Db& d,const Json& j,const std::atomic_bool& cancel){
     }
     d.exec("COMMIT");
     return out;
+}
+
+Json syncConfiguration(Db& d,Json j,const std::atomic_bool& cancel,const Vault& vault){
+    if(j.value("action","")=="forget"){
+        d.exec("DELETE FROM dav_settings");
+        return response(d,j,"本机保存的 WebDAV 登录和加密密码已清除");
+    }
+    if(j.value("action","")=="undo") return synchronize(d,j,cancel);
+    auto url=field(j,"url",2048),user=field(j,"user",256,true);
+    auto binding="dav/"+digest(url+"\n"+user);
+    if(j.value("reuse",false)){
+        Query saved(d,"SELECT secret FROM dav_settings WHERE slot=1 AND url=? AND user=?",{url,user});
+        require(saved.next(),"地址或用户名已更改，请重新输入密码");
+        auto data=parse(vault(false,binding,saved.get(0)));
+        j["auth"]=field(data,"auth",1024,true);
+        j["password"]=field(data,"password",256);
+    }
+    auto result=synchronize(d,j,cancel);
+    if(j.contains("remember")){
+        try{
+            if(j.at("remember").get<bool>()){
+                Json data={{"auth",j.at("auth")},{"password",j.at("password")}};
+                Query save(d,"INSERT OR REPLACE INTO dav_settings(slot,url,user,secret) VALUES(1,?,?,?)",{url,user});
+                save.blob(3,vault(true,binding,data.dump()));
+                save.next();
+                result["dav"]={{"url",url},{"user",user}};
+            }else{
+                d.exec("DELETE FROM dav_settings");
+                result["dav"]=Json::object();
+            }
+        }catch(...){
+            result["summary"]=result.at("summary").get<Text>()+"。本机登录设置保存失败，请检查系统密钥服务";
+        }
+    }
+    return result;
 }
 }

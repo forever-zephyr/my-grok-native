@@ -72,6 +72,7 @@ struct Db {
         exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;"
              "CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
              "name TEXT UNIQUE NOT NULL,model TEXT NOT NULL,proxy TEXT NOT NULL,secret BLOB);"
+             "CREATE TABLE IF NOT EXISTS dav_settings(slot INTEGER PRIMARY KEY CHECK(slot=1),url TEXT NOT NULL,user TEXT NOT NULL,secret BLOB NOT NULL);"
              "CREATE TABLE IF NOT EXISTS oauth_host(slot INTEGER PRIMARY KEY CHECK(slot=1),uri TEXT NOT NULL);"
              "CREATE TABLE IF NOT EXISTS chatgpt_profiles(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,"
              "binding BLOB,session BLOB,enabled INTEGER NOT NULL DEFAULT 0);"

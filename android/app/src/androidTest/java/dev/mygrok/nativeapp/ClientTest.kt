@@ -26,7 +26,13 @@ class ClientTest {
         ui.waitUntil(15000) {ui.onAllNodesWithText("Testing").fetchSemanticsNodes().isNotEmpty()}
         val client = ui.runOnIdle { androidx.lifecycle.ViewModelProvider(ui.activity)[Client::class.java] }
         ui.onNodeWithText("Testing").performClick()
-        ui.onNodeWithText("外观与快捷开场").performClick()
+        ui.onNodeWithText("WebDAV 同步").performScrollTo().performClick()
+        ui.onNodeWithText("双向同步").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithText("返回账号").performScrollTo().performClick()
+        ui.onNodeWithText("仅导出配置").performScrollTo().performClick()
+        ui.onNodeWithText("明文导出").assertIsEnabled()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText("外观与快捷开场").performScrollTo().performClick()
         ui.onNodeWithText("深色").performClick()
         ui.onNodeWithText("115%").performClick()
         ui.onNodeWithText("宽松行距").performScrollTo().performClick()
@@ -182,6 +188,13 @@ class ClientTest {
             .put("text","invalid file").put("files",org.json.JSONArray().put("bad.png"))
         val rejected = b.invoke(path,invalid.toString().encodeToByteArray(),arrayOf(byteArrayOf(1,2,3)))
         Assert.assertTrue(JSONObject(rejected!!.decodeToString()).getString("error").contains("扩展名"))
+        val configFile = b.invoke(path, ("FILE\n" + """{"op":"export","config":true}""").encodeToByteArray())!!
+        Assert.assertEquals(0.toByte(), configFile.first())
+        val configText = configFile.decodeToString(1, configFile.size)
+        Assert.assertFalse(configText.contains("test-fixture"))
+        Assert.assertFalse(configText.contains("\"chats\""))
+        val merged = b.invoke(path, ("IMPORT\n" + configText).encodeToByteArray())!!
+        Assert.assertEquals(1, JSONObject(merged.decodeToString()).getJSONArray("accounts").length())
         val export = b.invoke(path, """{"op":"export"}""".encodeToByteArray())!!.decodeToString()
         Assert.assertFalse(export.contains("test-fixture"))
         Assert.assertFalse(export.contains(starter))

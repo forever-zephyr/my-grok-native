@@ -260,3 +260,15 @@ Android 使用上游发布的 AAR 和 JAR。[运行依赖清单](tools/android-r
 | [AndroidX](https://android.googlesource.com/platform/frameworks/support/)、[Kotlin](https://github.com/JetBrains/kotlin)、[kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines) | Apache-2.0 | Android 界面与生命周期 |
 
 各 Android 依赖版本见 [Gradle 配置](android/app/build.gradle.kts)。图片显示使用 Android BitmapFactory 和 Windows Imaging Component 的系统 JPEG、PNG 解码器。Windows 还使用系统提供的 Schannel、DPAPI、Win32、SAPI 和通用对话框。这些属于平台接口，受 Windows 自身许可约束。项目不附带第三方闭源网络 SDK。
+
+## 配置迁移与 WebDAV
+
+在 Android 账号与备份中选择「仅导出配置」或「WebDAV 同步」。Windows 使用左下角「导出 → 仅配置」或「WebDAV」。Linux 使用 `mygrok config config.json`、`mygrok import config.json`。完整备份仍会追加账号。配置文件按稳定 ID 合并，重复导入不会复制账号，名称相同但 ID 不同需要先重命名。
+
+1. 在可信 WebDAV 服务预先创建目录，填写完整 HTTPS 文件地址，例如 `https://cloud.example.org/dav/mygrok.json`。支持 Basic 认证和匿名访问，不跟随重定向。服务端须支持条件 PUT 和强 ETag。
+2. 各设备设置相同的独立加密密码（12 至 256 个 UTF-8 字节），妥善保管。可选记住密码，由 DPAPI 或 Android Keystore 保护，仅相同地址和用户名能复用。清除登录设置不会删除云端文件。
+3. 测试连接后双向同步。若返回 404，请先确认父目录，首次上传按 If-None-Match 新建。配置用 AES-256-GCM 加密，现有文件按 If-Match 更新。同步包括账号类型、名称、默认模型、代理地址、偏好、提示词、跟随设置及收藏，不上传聊天内容、附件、API Key、OAuth 令牌和代理密码。
+4. 每个账号对比上次共同版本。两端同时修改同一账号时默认停止。选择上传以本机优先，下载以远端优先，或保留两份并重新登录新账号。独有账号不随另一端删除，仍保留在云端的账号会在下次同步时重新导入。变更已登录账号的代理前需本机确认修改或退出。导入的新提示词需要核对后启用。
+5. 上次本机配置可恢复，新增账号与对话仍保留。远端并发修改时本机事务回滚。网络断开或取消时，服务器可能已完成写入，重新同步确认状态。
+
+Linux 通过 MYGROK_DAV_URL、MYGROK_DAV_USER、MYGROK_DAV_PASSWORD 和 MYGROK_SYNC_PASSWORD 配置。私有 CA 可用 CURL_CA_BUNDLE 指向可信根证书文件。不要把密码写进命令历史。使用 `mygrok dav check`、`mygrok dav sync`、`mygrok dav push`、`mygrok dav pull`、`mygrok dav both` 和 `mygrok dav undo`。聊天历史另用完整加密备份迁移。

@@ -320,7 +320,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             result["markdown"]=std::move(text);
             return result;
         }
-        if(op=="dav") return syncConfiguration(d,j,cancel);
+        if(op=="dav") return syncConfiguration(d,std::move(j),cancel,vault);
         if(op=="export") {
             d.exec("BEGIN");
             require(chat.empty() || !owner.empty());

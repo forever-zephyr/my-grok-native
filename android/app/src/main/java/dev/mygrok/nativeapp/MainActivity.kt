@@ -247,6 +247,7 @@ class Client(app: Application) : AndroidViewModel(app) {
         .put("history", true).put("search",query).put("page",page))
     fun readPage(before: String) = execute(command("view",owner,chat).put("before",before))
     fun exportCommand() = when (exportScope) {
+        "config" -> command("export").put("config", true)
         "account" -> command("export",owner)
         "chat" -> command("export",owner,chat)
         else -> command("export")
@@ -266,7 +267,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     }
 
     init { bridge.openBrowser = ::browse; execute(command("view")) }
-    override fun onCleared() { flushDraft(); reader.stop(); if (busy in listOf("send", "models", "probe", "loginGPT", "syncHistory")) bridge.cancel() }
+    override fun onCleared() { flushDraft(); reader.stop(); if (busy in listOf("send", "models", "probe", "loginGPT", "syncHistory", "dav")) bridge.cancel() }
     fun cancel() = bridge.cancel()
     fun edit(p: JSONObject?) {
         editing = p
@@ -373,7 +374,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                     else -> {
                         val accountChanged = owner != result.optString("owner") ||
                             (op == "logout" && cmd.optString("owner") == owner)
-                        if (accountChanged || ((op == "loginGPT" || op == "save" || op == "saveLocal") && cmd.optString("owner") == owner)) {
+                        if (op == "dav" || op == "import" || accountChanged || ((op == "loginGPT" || op == "save" || op == "saveLocal") && cmd.optString("owner") == owner)) {
                             modelNames = JSONObject()
                             models = emptyList()
                             usage = JSONObject()
@@ -391,12 +392,13 @@ class Client(app: Application) : AndroidViewModel(app) {
                         messageIndex = JSONObject()
                         state = result
                         panel = when {
+                            op == "dav" && cmd.optString("action") == "check" -> "dav"
                             op == "favorite" -> "models"
                             op == "syncHistory" || op == "organize" || (op == "view" && cmd.optBoolean("history")) -> "history"
                             else -> ""
                         }
                         if(result.has("warning")) error=result.getString("warning")
-                        if (op == "import" || op == "syncHistory") error = result.getString("summary")
+                        if (op == "import" || op == "syncHistory" || op == "dav") error = result.getString("summary")
                     }
                 }
             } catch (e: CancellationException) {
@@ -494,7 +496,7 @@ class MainActivity : ComponentActivity() {
             dismissButton = { TextButton({ vm.exportScope = "" }) { Text("取消") } })
     } else if (vm.exportScope.isNotEmpty()) {
         val importing = vm.exportScope == "import"
-        BackupPassword(importing, { vm.exportScope = "" }) { password, originals ->
+        BackupPassword(importing, vm.exportScope == "config", { vm.exportScope = "" }) { password, originals ->
             vm.pendingFile = (if (importing) command("import") else vm.exportCommand()).put("password",password)
                 .put("originals",originals)
             val scope = vm.exportScope
@@ -744,6 +746,7 @@ class MainActivity : ComponentActivity() {
                     }
                     "usage" -> UsagePanel(vm)
                     "preferences" -> PreferencesPanel(vm)
+                    "dav" -> WebDav(vm, idle)
                     "accounts" -> {
                         Text("账号与备份",style=MaterialTheme.typography.headlineSmall)
                         if (active != null) Row(Modifier.horizontalScroll(rememberScrollState()),
@@ -754,9 +757,13 @@ class MainActivity : ComponentActivity() {
                         if (gpt) FilledTonalButton({ vm.exportScope = "syncHistory" }, enabled = idle) {
                             Text("同步 ChatGPT 历史")
                         }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton({ vm.panel = "dav" }, enabled = idle) { Text("WebDAV 同步") }
+                            TextButton({ vm.exportScope = "config" }, enabled = idle && active != null) { Text("仅导出配置") }
+                        }
                         AccountList(vm, idle)
                         Text("支持 Native JSON 和旧版 My Grok ZIP。保留问答版本，可选恢复旧附件。",style=MaterialTheme.typography.bodySmall)
-                        Text("备份可加密，含对话、提示词及代理地址，不含密钥。导入会追加账号，重名自动编号。",style=MaterialTheme.typography.bodySmall)
+                        Text("完整备份含对话，导入会追加账号。配置文件仅按 ID 合并账号设置。两者均排除密钥，可加密。",style=MaterialTheme.typography.bodySmall)
                         Row {
                             TextButton({vm.exportScope="import"},enabled=idle){Text("导入备份")}
                             TextButton({vm.exportScope="account"},enabled=idle && active!=null){Text("导出此账号")}

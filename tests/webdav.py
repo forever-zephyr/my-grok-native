@@ -25,6 +25,7 @@ class Server(BaseHTTPRequestHandler):
             return
         if self.server.redirect:
             self.send_response(307)
+            self.send_header('Content-Length', '0')
             self.send_header('Location', '/redirected')
             self.end_headers()
             return
@@ -32,25 +33,27 @@ class Server(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.send_response(200)
+        self.send_header("Content-Length", str(len(self.server.file)))
         if self.server.etag:
             self.send_header('ETag', self.server.etag)
         self.end_headers()
         self.wfile.write(self.server.file)
 
     def do_PUT(self):
+        data = self.rfile.read(int(self.headers["Content-Length"]))
         if not self.authorized():
             return
         if self.server.race or (self.headers.get('If-None-Match') != '*' if self.server.file is None
                                 else self.headers.get('If-Match') != self.server.etag):
             self.send_error(412)
             return
-        data = self.rfile.read(int(self.headers['Content-Length']))
         assert json.loads(data)['format'] == 'my-grok-encrypted'
         assert b'Laptop' not in data and b'fixture' not in data
         self.server.file = data
         self.server.writes += 1
         self.server.etag = f'"rev-{self.server.writes}"'
         self.send_response(201)
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
 

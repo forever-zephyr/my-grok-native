@@ -10,5 +10,5 @@ DavResponse davRequest(const Json& options,const std::atomic_bool& cancel,
                        const Text& body={},const Text& match={});
 Json configuration(Db&,const Text& owner={});
 void applyConfiguration(Db&,const Json&);
-Json syncConfiguration(Db&,const Json&,const std::atomic_bool&);
+Json syncConfiguration(Db&,Json,const std::atomic_bool&,const Vault&);
 }

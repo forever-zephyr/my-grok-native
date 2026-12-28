@@ -100,7 +100,7 @@ DavResponse davRequest(const Json& j,const std::atomic_bool& cancel,const Text& 
     require(!cancel,"已取消，请重新同步以核对远端状态");
     require(!t.tooLarge,"WebDAV 文件超过 16 MiB");
     require(rc!=CURLE_PEER_FAILED_VERIFICATION,"WebDAV 证书校验失败");
-    require(rc==CURLE_OK,"WebDAV 连接失败，请检查网络、证书和地址");
+    if(rc!=CURLE_OK) throw Error{"WebDAV 传输失败 ("+std::to_string(int(rc))+")，请检查网络、证书和地址"};
     require(status!=401 && status!=403,"WebDAV 认证失败或权限不足");
     require(status!=409 && status!=412,"WebDAV 文件已变化或目录不存在，请刷新后重试");
     if(body.empty()?status!=200 && status!=404:status!=200 && status!=201 && status!=204)

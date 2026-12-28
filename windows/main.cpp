@@ -23,7 +23,7 @@ using namespace native;
 using Wide = std::wstring;
 namespace fs = std::filesystem;
 enum Control {
-    Accounts=100, FindAccount, Add, Edit, Preferences, UsageButton, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export,
+    Accounts=100, FindAccount, Add, Edit, Preferences, UsageButton, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export, Dav,
     SyncHistory, Header, Log, Draft, Send, WebOpen, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
     SwitchModel, Favorite, Earlier, Latest, FindMessage, CloseFind, Bookmarks, Outline, Follow, MoreTurn, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, Route, End
@@ -273,7 +273,9 @@ void layout(){
         place(Prev,14,h-166,71,32);place(Next,91,h-166,71,32);place(Bookmarks,168,h-166,94,32);
         EnableWindow(controls[Bookmarks],!busy && !from(state,"owner").empty());
         place(PinChat,14,h-128,120,32);place(DeleteChat,142,h-128,120,32);
-        place(Import,14,h-82,120,34);place(Export,142,h-82,120,34);
+        place(Import,14,h-82,68,34);place(Export,88,h-82,68,34);place(Dav,162,h-82,100,34);
+        set(Dav,busy && operation=="dav"?"取消同步":"WebDAV…");
+        EnableWindow(controls[Dav],!busy || operation=="dav");
         int right=w-x-16;
         place(ChatTitle,x,15,right-303,30);place(RenameTitle,w-313,14,78,32);
         place(Outline,w-229,14,59,32);place(FindMessage,w-164,14,64,32);place(Header,w-93,19,77,24);
@@ -800,7 +802,7 @@ void finish(){
     else if(operation=="transcript") set(Status,"已保存 Markdown 明文对话");
     else{
         bool accountChanged=operation=="logout" || completed.at("owner")!=state.at("owner");
-        if(accountChanged || operation=="save" || operation=="loginGPT"){catalog=Json::array();modelNames=Json::object();}
+        if(accountChanged || operation=="dav" || operation=="import" || operation=="save" || operation=="loginGPT"){catalog=Json::array();modelNames=Json::object();}
         if(operation=="send" || operation=="record" || accountChanged || completed.at("chat")!=state.at("chat")){
             manualAnswer.clear();
             attachments.clear();enabledTools.clear();mediaLabels();
@@ -813,6 +815,8 @@ void finish(){
         if(isWeb()) set(Status,"官网模式 · Ctrl + Enter 记录回复 · Ctrl + N 新对话 · 仅本机保存");
         if(operation=="find") set(Status,"F3 查找更早结果   ·   Shift + F3 查找较新结果   ·   Ctrl + F 重新查找");
         if(operation=="deleteTurn") set(Status,"已删除本轮问答，其他轮次保留");
+        if(operation=="dav" && state.contains("summary") && !smoke)
+            MessageBoxW(win,wide(from(state,"summary")).c_str(),L"WebDAV",MB_ICONINFORMATION);
         if(operation=="syncHistory" && state.contains("summary") && !smoke)
             MessageBoxW(win,wide(from(state,"summary")).c_str(),L"历史同步完成",MB_ICONINFORMATION);
         if(operation=="import" && state.contains("summary"))
@@ -898,10 +902,12 @@ INT_PTR CALLBACK accountDialog(HWND h,UINT m,WPARAM wp,LPARAM){
     }
     return FALSE;
 }
+#include "webdav.hpp"
 struct BackupPrompt {
     bool save;
     Text password;
     bool originals=false;
+    bool config=false;
 };
 INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     if(message==WM_INITDIALOG){
@@ -911,6 +917,10 @@ INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
             L"备份含对话、提示词和代理地址。密码至少 12 字节，遗忘无法找回。留空将导出明文。":
             L"加密备份请填写密码。普通 JSON 或旧版 ZIP 请留空。");
         for(int id:{502,504}) SendDlgItemMessageW(dialog,id,EM_SETLIMITTEXT,256,0);
+        if(request.config){
+            SetDlgItemTextW(dialog,501,L"仅导出账号配置、代理地址和提示词，不含对话与密钥。密码至少 12 字节，留空导出明文。");
+            ShowWindow(GetDlgItem(dialog,505),SW_HIDE);
+        }
         if(!request.save){
             for(int id:{503,504}) ShowWindow(GetDlgItem(dialog,id),SW_HIDE);
             SetDlgItemTextW(dialog,505,L"恢复附件原件（最多 8 MiB，明文存于本机）");
@@ -1608,7 +1618,7 @@ INT_PTR CALLBACK answerDialog(HWND h,UINT m,WPARAM wp,LPARAM){
 }
 void action(int id,int code){
     if(busy){
-        if(id==SyncHistory && operation=="syncHistory"){stop=true;set(Status,"正在取消同步…");return;}
+        if((id==SyncHistory && operation=="syncHistory") || (id==Dav && operation=="dav")){stop=true;set(Status,"正在取消同步…");return;}
         if(id==Follow && operation=="send"){followStream(!following);return;}
         if((id==Send && (operation=="send" || operation=="loginGPT")) || (id==Fetch && operation=="probe") || (id==ModelList && operation=="models")){stop=true;set(Status,"正在停止…");}
         return;
@@ -1850,13 +1860,20 @@ void action(int id,int code){
         if(!file.empty()) begin({{"op","syncHistory"},{"owner",owner},{"chat",chat}},file);
         break;
     }
+    case Dav:{
+        Json cmd;
+        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(870),win,davDialog,(LPARAM)&cmd)==IDOK)
+            begin(std::move(cmd));
+        break;
+    }
     case Import:case Export:{
         bool save=id==Export;
-        if(!save && !confirm(L"导入会追加账号。旧版 ZIP 会恢复可用的问答版本。补填密钥前请核对代理。继续？")) break;
+        if(!save && !confirm(L"配置文件按 ID 更新账号设置，完整备份追加账号。请确认文件来源并核对代理。继续？")) break;
         int scope=1;
         if(save){
             HMENU choices=CreatePopupMenu();
-            AppendMenuW(choices,MF_STRING,1,L"全部账号");
+            AppendMenuW(choices,MF_STRING,5,L"仅配置 · 全部账号");
+            AppendMenuW(choices,MF_STRING,1,L"全部账号与对话");
             AppendMenuW(choices,MF_STRING,2,L"当前账号");
             if(!chat.empty()){
                 AppendMenuW(choices,MF_STRING,3,L"当前对话备份");
@@ -1873,10 +1890,10 @@ void action(int id,int code){
             if(!file.empty()) begin({{"op","transcript"},{"owner",owner},{"chat",chat}},file);
             break;
         }
-        BackupPrompt prompt{save,{}};
+        BackupPrompt prompt{save,{},false,scope==5};
         if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(500),win,passwordDialog,(LPARAM)&prompt)!=IDOK) break;
         auto file=choose(save);
-        if(!file.empty()) begin({{"op",save?"export":"import"},{"owner",scope>=2?owner:""},{"chat",scope==3?chat:""},
+        if(!file.empty()) begin({{"op",save?"export":"import"},{"config",scope==5},{"owner",scope>=2 && scope<5?owner:""},{"chat",scope==3?chat:""},
                                  {"password",prompt.password},{"originals",prompt.originals}},file);
         break;
     }
@@ -1973,7 +1990,7 @@ void initialize(){
     button(Organize,L"整理…");
     create(History,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,true);
     button(Prev,L"上一页");button(Next,L"下一页");button(NewChat,L"新对话");button(ChatSettings,L"默认设置");
-    button(PinChat,L"置顶对话");button(DeleteChat,L"删除当前对话");button(Import,L"导入备份");button(Export,L"导出…");
+    button(PinChat,L"置顶对话");button(DeleteChat,L"删除当前对话");button(Import,L"导入…");button(Export,L"导出…");button(Dav,L"WebDAV…");
     create(Header,L"STATIC",L"",SS_NOPREFIX);
     if(!LoadLibraryExW(L"Msftedit.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)) throw Error{"无法加载系统文本控件"};
     create(SearchText,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,true);
@@ -2069,6 +2086,9 @@ int launch(HINSTANCE instance,int show){
         wchar_t title[128]{};
         GetWindowTextW(win,title,128);
         if(Wide(title)!=wide("My Grok Native v" MYGROK_VERSION)) return 41;
+        Json davProbe;
+        if(DialogBoxParamW(instance,MAKEINTRESOURCEW(870),win,davDialog,(LPARAM)&davProbe)!=IDOK ||
+           from(davProbe,"action")!="check" || from(davProbe,"url")!="https://example.org/test.json") return 42;
         editor(false);
         set(Name,"中文 😃");
         if(value(Name)!="中文 😃" || protect(false,"fixture",protect(true,"fixture","example"))!="example") return 3;

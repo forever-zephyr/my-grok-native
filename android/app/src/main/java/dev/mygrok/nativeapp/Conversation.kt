@@ -135,7 +135,7 @@ import org.json.JSONObject
     if (choices.size > 100) Text("已显示前 100 项，请输入关键词缩小范围")
 }
 
-@Composable internal fun BackupPassword(importing: Boolean, dismiss: () -> Unit, proceed: (String,Boolean) -> Unit) {
+@Composable internal fun BackupPassword(importing: Boolean, config: Boolean, dismiss: () -> Unit, proceed: (String,Boolean) -> Unit) {
     var password by remember { mutableStateOf("") }
     var originals by remember { mutableStateOf(false) }
     var again by remember { mutableStateOf("") }
@@ -144,17 +144,18 @@ import org.json.JSONObject
     val keyboard = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password)
     val mask = androidx.compose.ui.text.input.PasswordVisualTransformation()
     AlertDialog(onDismissRequest = dismiss,
-        title = { Text(if (importing) "导入备份" else "备份保护") },
+        title = { Text(if (importing) "导入备份或配置" else if (config) "仅导出配置" else "备份保护") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (importing) "加密备份请输入密码。普通 JSON 和旧版 ZIP 请留空。旧版会导入可用的问答版本。"
+                Text(if (importing) "配置按 ID 更新同一账号，完整备份追加账号。加密文件请输入密码，普通文件留空。"
+                     else if (config) "包含提示词和代理地址，不含对话与凭据。留空会导出明文。"
                      else "建议设置密码。留空将导出明文对话和提示词。请妥善保管密码，遗忘后无法找回。")
                 OutlinedTextField(password,{password=it}, singleLine=true, label={Text("备份密码（可选）")},
                     keyboardOptions=keyboard, visualTransformation=mask, isError=!valid)
                 if(!valid) Text("密码长度须为 12 至 256 个 UTF-8 字节")
                 if(!importing && password.isNotEmpty()) OutlinedTextField(again,{again=it}, singleLine=true,
                     label={Text("确认密码")},keyboardOptions=keyboard,visualTransformation=mask,isError=again.isNotEmpty() && !match)
-                Surface(onClick={originals=!originals},shape=MaterialTheme.shapes.large,
+                if (!config) Surface(onClick={originals=!originals},shape=MaterialTheme.shapes.large,
                     color=MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
                         Text(if(importing) "恢复备份中的附件原件" else "包含已恢复的附件原件",Modifier.weight(1f))

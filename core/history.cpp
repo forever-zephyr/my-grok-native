@@ -92,7 +92,10 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
     }
     auto prefs=preferences(d,owner);
     auto prompts=!owner.empty() && chat.empty()?prefs.at("starters"):Json::array();
-    return {{"preferences",std::move(prefs)},{"accounts",std::move(accounts)},{"owner",owner},{"chat",chat},{"chats",std::move(chats)},{"model",model},{"webLink",link},
+    Json dav=Json::object();
+    Query savedDav(d,"SELECT url,user FROM dav_settings WHERE slot=1");
+    if(savedDav.next()) dav={{"url",savedDav.get(0)},{"user",savedDav.get(1)}};
+    return {{"dav",std::move(dav)},{"preferences",std::move(prefs)},{"accounts",std::move(accounts)},{"owner",owner},{"chat",chat},{"chats",std::move(chats)},{"model",model},{"webLink",link},
             {"follow",!Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{owner}).next()},
             {"folders",folderList(d,owner)},{"folder",folder},
             {"draft",loadDraft(d,owner,chat)},{"starters",std::move(prompts)},
