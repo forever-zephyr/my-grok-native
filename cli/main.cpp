@@ -1,5 +1,7 @@
 #include "internal.hpp"
 #include <cstdlib>
+#include <chrono>
+#include <sys/file.h>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +20,24 @@ void logLine(const char* level,const Text& message){
     std::cerr<<std::put_time(std::localtime(&now),"%F %T ")<<(color?"\033[36m":"")
              <<'['<<level<<']'<<(color?"\033[0m":"")<<' '<<message<<'\n';
 }
+struct StoreLock {
+    int fd;
+    explicit StoreLock(const Text& path):fd(open(path.c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600)){
+        require(fd>=0,"无法打开数据库，请检查路径和权限");
+        struct stat info{};
+        if(fstat(fd,&info) || !S_ISREG(info.st_mode) || info.st_uid!=geteuid() || (info.st_mode&0077)){
+            close(fd);
+            throw Error{"请使用仅本人可读写的数据库文件（权限 600）"};
+        }
+        if(flock(fd,LOCK_EX|LOCK_NB)){
+            close(fd);
+            throw Error{"正在使用此数据库，请稍后重试"};
+        }
+    }
+    ~StoreLock(){close(fd);}
+    StoreLock(const StoreLock&)=delete;
+    StoreLock& operator=(const StoreLock&)=delete;
+};
 Text env(const char* key){
     auto value=std::getenv(key);
     return value?value:"";
@@ -61,12 +81,17 @@ void help(){
   accounts (默认)       列出账号和 ID
   local 名称 模型       创建本机模型账号，连接 127.0.0.1:8080
   api 名称 模型 [代理]  添加 Grok API 账号，默认直连，密钥用 MYGROK_API_KEY
+  login 名称 --consent [代理]  在本机浏览器授权使用 ChatGPT 套餐额度
+  logout --confirm      退出当前账号，保留历史
   web 名称              创建离线官网记录
+  model 模型            切换默认模型，指定 --chat 时仅切换该对话
+  代理认证              api/login 可通过 MYGROK_PROXY_AUTH 提供 用户名:密码
   use ID                切换账号
-  models | history      刷新模型或列出对话
+  models                刷新模型
+  history [页码]        列出对话，从 1 开始，每页最多 50 条
   ask 问题              流式对话，问题为 - 时读取标准输入
   record 问题 回答      在官网记录账号保存问答
-  show 对话ID           查看对话
+  show 对话ID [轮次ID]  查看最新一页或指定轮次之前的记录
   export 路径           新建 JSON 备份（默认明文，设置 MYGROK_BACKUP_PASSWORD 加密）
   config 路径           仅导出配置，密码规则与 export 相同
   import 路径           导入配置或完整备份，加密文件使用同一密码
@@ -77,7 +102,7 @@ void help(){
                         MYGROK_DAV_PASSWORD 可选，MYGROK_SYNC_PASSWORD 加密配置
   exec                  从标准输入读取一条共享引擎 JSON 命令
   --db 路径             默认 $XDG_DATA_HOME/mygrok/chat.db 或 ~/.local/share/mygrok/chat.db
-  --owner ID            默认当前账号，api/local/web 指定时编辑
+  --owner ID            默认当前账号，api/login/local/web 指定时编辑
   --chat ID             默认新对话，指定时续聊
   -d, -debug, --debug   诊断日志，默认关闭
   -color                终端彩色日志，默认关闭，尊重 NO_COLOR
@@ -117,6 +142,7 @@ int execute(int argc,char** argv){
         std::filesystem::create_directories(root+"/mygrok");
         path=root+"/mygrok/chat.db";
     }
+    StoreLock lock(path);
     std::atomic_bool stop{false};
     Text master;
     auto vault=[&](bool seal,const Text& id,const Text& data)->Text{
@@ -128,9 +154,17 @@ int execute(int argc,char** argv){
     };
     auto call=[&](const Text& request){
         if(debug) logLine("DEBUG","调用 C++ 引擎，使用 SQLite 本地存储");
+        auto started=std::chrono::steady_clock::now();
         auto result=run(path,request,vault,[&](const Text& part){
             if(cmd=="ask") std::cout<<part<<std::flush;
-        },stop,https,{},[](const Text& url){std::cerr<<"请在本机浏览器中打开 "<<url<<'\n';});
+        },stop,https,{},[](const Text& url){
+            require(isatty(STDERR_FILENO),"请在交互式终端完成授权，避免登录链接写入日志");
+            logLine("INFO","请在本机浏览器中打开 "+url);
+        });
+        if(debug){
+            auto elapsed=std::chrono::steady_clock::now()-started;
+            logLine("DEBUG","引擎耗时 "+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count())+" ms");
+        }
         if(result.contains("error")) throw Error{result.at("error").get<Text>()};
         return result;
     };
@@ -159,18 +193,41 @@ int execute(int argc,char** argv){
     }else if(cmd=="export" || cmd=="config"){
         j["config"]=cmd=="config";
         out=next();j["op"]="export";j["password"]=env("MYGROK_BACKUP_PASSWORD");
+    }else if(cmd=="login"){
+        j["name"]=next();
+        require(next()=="--consent","请用 --consent 确认使用 ChatGPT 套餐额度");
+        j["op"]="loginGPT";j["consent"]=true;
+        j["proxy"]=pos<argc?next():"";
+        j["auth"]=env("MYGROK_PROXY_AUTH");
+    }else if(cmd=="logout" || cmd=="model"){
+        if(owner.empty()) j["owner"]=call(R"({"op":"view"})").at("owner");
+        if(cmd=="logout"){
+            require(next()=="--confirm","请用 --confirm 确认退出账号");
+            j["op"]="logout";
+        }else{
+            j["op"]="switchModel";j["model"]=next();
+        }
     }else if(cmd=="local" || cmd=="web" || cmd=="api"){
         j["op"]=cmd=="local"?"saveLocal":cmd=="web"?"saveWeb":"save";
         j["name"]=next();
         if(cmd!="web") j["model"]=next();
         if(cmd=="api"){
             j["proxy"]=pos<argc?next():"";
+            j["auth"]=env("MYGROK_PROXY_AUTH");
             j["key"]=secret("MYGROK_API_KEY","Grok API Key: ");
         }
     }else if(cmd=="use"){j["op"]="activate";j["owner"]=next();}
     else if(cmd=="accounts" || cmd=="history" || cmd=="show"){
         j["op"]="view";
-        if(cmd=="show") j["chat"]=next();
+        if(cmd=="show"){
+            j["chat"]=next();
+            if(pos<argc) j["before"]=next();
+        }else if(cmd=="history" && pos<argc){
+            auto page=next();
+            require(!page.empty() && page.size()<=6 && page.find_first_not_of("0123456789")==Text::npos &&
+                    std::stoi(page)>0 && std::stoi(page)<=100001,"请输入有效页码（从 1 开始）");
+            j["page"]=std::stoi(page)-1;
+        }
     }else if(cmd=="ask" || cmd=="record" || cmd=="models"){
         j["op"]=cmd=="ask"?"send":cmd.c_str();
         if(cmd!="models"){
@@ -186,8 +243,15 @@ int execute(int argc,char** argv){
     else if(cmd=="dav") std::cout<<result.at("summary").get<Text>()<<'\n';
     else if(cmd=="ask"){std::cout<<'\n';logLine("INFO","对话 ID "+result.at("chat").get<Text>());}
     else if(cmd=="accounts") std::cout<<result.at("accounts").dump(2)<<'\n';
-    else if(cmd=="history") std::cout<<result.at("chats").dump(2)<<'\n';
-    else if(cmd=="show") std::cout<<result.at("turns").dump(2)<<'\n';
+    else if(cmd=="history"){
+        std::cout<<result.at("chats").dump(2)<<'\n';
+        if(result.value("more",false)) logLine("INFO","下一页使用 history "+std::to_string(result.at("page").get<int>()+2));
+    }
+    else if(cmd=="show"){
+        std::cout<<result.at("turns").dump(2)<<'\n';
+        if(result.value("older",false)) logLine("INFO","更早记录使用 show "+result.at("chat").get<Text>()+" "+
+                                              result.at("turns").front().at("id").get<Text>());
+    }
     else std::cout<<result.dump(2)<<'\n';
     logLine("INFO","完成");
     return 0;

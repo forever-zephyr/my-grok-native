@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import sys
+import subprocess
+import tempfile
 import time
 from urllib import request
 from xml.etree import ElementTree
@@ -153,6 +155,25 @@ def android():
         return results
 
 
+def check_apk_native(binary):
+    # The release ABI is intentionally a single JNI library. The NDK runtime
+    # and every non-platform dependency must be statically included in it.
+    expected = 'lib/arm64-v8a/libclient.so'
+    with zipfile.ZipFile(binary) as apk, tempfile.TemporaryDirectory() as temp:
+        native = [f.filename for f in apk.infolist() if not f.is_dir() and
+                  (f.filename.startswith('lib/') or f.filename.endswith('.so'))]
+        if native != [expected]:
+            raise ValueError(f'Unexpected APK native libraries: {native}')
+        library = Path(temp) / 'libclient.so'
+        library.write_bytes(apk.read(expected))
+        report = subprocess.check_output(['readelf', '-W', '-d', library], text=True)
+        needed = set(re.findall(r'\(NEEDED\).*?\[([^]]+)\]', report))
+        allowed = {'libc.so', 'libm.so', 'libdl.so', 'liblog.so', 'libandroid.so'}
+        if 'libc.so' not in needed or not needed <= allowed:
+            raise ValueError(f'Unexpected native runtime dependencies: {needed}')
+        print('APK native imports:', ', '.join(sorted(needed)), flush=True)
+
+
 def main():
     binary = Path(sys.argv[1])
     components = []
@@ -160,6 +181,7 @@ def main():
         ref = reference('distribution', item['source'], item['digest'], item['algorithm'])
         components.append(component(item['name'], item['version'], item['license'], ref))
     if binary.suffix == '.apk':
+        check_apk_native(binary)
         components += android()
     app = {'type': 'application', 'name': binary.name, 'version': Path('VERSION').read_text().strip(),
            'properties': [{'name': 'mygrok:commit', 'value': os.environ['GITHUB_SHA']}],

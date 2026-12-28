@@ -4,10 +4,17 @@ import io
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tarfile
 import time
 import urllib.request
 import zipfile
+
+# Require source-based dependencies in the checkout. Resolved Android runtime
+# archives are checked separately against the Maven artifact and source locks.
+for entry in subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0'):
+    if entry.lower().endswith(('.a', '.so', '.lib', '.dll', '.jar', '.aar', '.exe', '.apk', '.dylib', '.o', '.obj')):
+        raise ValueError(f'Precompiled file requires review: {entry}')
 
 root = Path(__file__).resolve().parents[1] / 'deps'
 root.mkdir(exist_ok=True)

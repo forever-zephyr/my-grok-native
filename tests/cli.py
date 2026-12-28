@@ -1,5 +1,6 @@
 """Run the packaged Linux client against isolated files and a real HTTP socket."""
 import json
+import fcntl
 import os
 import pty
 from pathlib import Path
@@ -57,6 +58,14 @@ with tempfile.TemporaryDirectory() as work:
     run('api', 'cloud', 'grok-4.7')
     db = Path(work, 'mygrok/chat.db')
     assert db.stat().st_mode & 0o077 == 0 and b'example-api-fixture' not in db.read_bytes()
+    with db.open('rb') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        assert '正在使用' in run('accounts', fail=True).stderr
+    run('logout', fail=True)
+    assert not json.loads(run('logout', '--confirm').stdout)['accounts'][0]['ready']
+    run('login', 'Example', fail=True)
+    run('login', 'Example', '--consent', fail=True)
+    assert len(json.loads(run('accounts').stdout)) == 1
     owner = json.loads(run('local', 'CPU', 'local').stdout)['owner']
     with HTTPServer(('127.0.0.1', 8080), Model) as server:
         Thread(target=server.serve_forever, daemon=True).start()
@@ -64,7 +73,10 @@ with tempfile.TemporaryDirectory() as work:
             assert run('ask', '-', stdin='Hello').stdout.strip() == 'Hello!'
         finally:
             server.shutdown()
-    chat = json.loads(run('history').stdout)[0]['id']
+    chat = json.loads(run('history', '1').stdout)[0]['id']
+    assert not json.loads(run('history', '2').stdout)
+    run('history', '0', fail=True)
+    assert json.loads(run('--chat', chat, 'model', 'alternate').stdout)['model'] == 'alternate'
     assert json.loads(run('show', chat).stdout)[0]['a'] == 'Hello!'
     run('web', 'offline')
     run('record', 'one', 'two')
