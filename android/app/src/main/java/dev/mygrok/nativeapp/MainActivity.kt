@@ -138,6 +138,11 @@ class Client(app: Application) : AndroidViewModel(app) {
     var partial by mutableStateOf("")
     var panel by mutableStateOf("")
     var editing by mutableStateOf<JSONObject?>(null)
+    var manualAnswer by mutableStateOf("")
+    fun editWeb(p: JSONObject? = null) {
+        editing = p
+        panel = "webEdit"
+    }
     val reader = Reader(app) { error = it }
     var files by mutableStateOf(listOf<Pick>())
     var tools by mutableStateOf(setOf<String>())
@@ -334,7 +339,8 @@ class Client(app: Application) : AndroidViewModel(app) {
                             models = emptyList()
                             usage = JSONObject()
                         }
-                        if (op == "send" || accountChanged || chat != result.optString("chat")) {
+                        if (op == "send" || op == "record" || accountChanged || chat != result.optString("chat")) {
+                            manualAnswer = ""
                             reader.stop()
                             pickerFor = null
                             confirmUpload = false
@@ -395,6 +401,7 @@ class MainActivity : ComponentActivity() {
 @Composable private fun Home(vm: Client) {
     val focus = remember { FocusRequester() }
     val active = vm.current
+    val web = active?.optBoolean("web") == true
     val idle = vm.busy.isEmpty()
     fun handleFile(uri: Uri?) {
         val task = vm.pendingFile
@@ -475,7 +482,8 @@ class MainActivity : ComponentActivity() {
             if (active != null) {
                 val model = vm.state.optString("model").ifBlank { active.getString("model") }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({vm.panel="models"}, enabled=idle, modifier=Modifier.weight(1f)) {
+                    if (web) WebLaunch(vm, Modifier.weight(1f), idle)
+                    else TextButton({vm.panel="models"}, enabled=idle, modifier=Modifier.weight(1f)) {
                         Text(model + "  ·  " + active.getString("route") + " ▾",
                             maxLines=1, overflow=TextOverflow.Ellipsis)
                     }
@@ -485,7 +493,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val review = vm.state.optJSONObject("context")?.optBoolean("review") == true
-                    TextButton({vm.panel=if(vm.chat.isEmpty()) "context" else "title"},enabled=idle) {
+                    if (!web || vm.chat.isNotEmpty()) TextButton({vm.panel=if(vm.chat.isEmpty()) "context" else "title"},enabled=idle) {
                         Text(when {
                             review -> "提示词待确认"
                             vm.chat.isEmpty() -> "默认设置"
@@ -525,10 +533,15 @@ class MainActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(8.dp))
                     }
-                    if (active?.optBoolean("ready") != true) {
+                    if (web) {
+                        Text("在下方写好提问，点上方「复制提问并打开官网」。在 Grok 中粘贴并发送，再回来点「记回复」。")
+                        Spacer(Modifier.height(8.dp))
+                        Text("也可以直接录入已有问答。内容明文保存在本机，官网账号和网络由外部应用管理。", style = MaterialTheme.typography.bodySmall)
+                    } else if (active?.optBoolean("ready") != true) {
                         Text("使用个人 Grok API Key，按 API 单独计费。可为每个账号设置不同代理。")
                         Spacer(Modifier.height(16.dp))
                         Button({vm.edit(active)}, enabled = idle) { Text(if (active == null) "添加账号" else "补填 API Key") }
+                        if (active == null) WebEntry(vm, idle)
                         if (active == null) TextButton({vm.exportScope="import"}, enabled = idle) { Text("导入备份") }
                     } else if (vm.draft.isEmpty() && vm.files.isEmpty() && vm.chat.isEmpty()) {
                         Text("选择一个开场，补充内容后再发送。", style = MaterialTheme.typography.bodyMedium)
@@ -571,9 +584,10 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.padding(vertical = 6.dp),verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(vm.input,{vm.changeInput(it)},Modifier.weight(1f).focusRequester(focus),
                     enabled=idle && active!=null,
-                    placeholder={Text(if(vm.state.optString("before").isNotEmpty()) "发送将继续最新对话" else "输入消息")},maxLines=6,shape=RoundedCornerShape(22.dp))
+                    placeholder={Text(if(web) "输入或粘贴提问" else if(vm.state.optString("before").isNotEmpty()) "发送将继续最新对话" else "输入消息")},maxLines=6,shape=RoundedCornerShape(22.dp))
                 Spacer(Modifier.width(8.dp))
                 if (sending) FilledTonalButton(vm::cancel) { Text("停止") }
+                else if (web) Button({ vm.panel = "record" }, enabled = idle && vm.draft.isNotBlank()) { Text("记回复") }
                 else Button(vm::send,
                     enabled=idle && active?.optBoolean("ready")==true && (vm.draft.isNotBlank() || vm.files.isNotEmpty())) { Text("发送") }
             }
@@ -585,6 +599,8 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.fillMaxWidth().verticalScroll(panelScroll).padding(horizontal=20.dp).imePadding(),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 when(vm.panel) {
+                    "webEdit" -> WebEditor(vm, idle)
+                    "record" -> RecordAnswer(vm, idle)
                     "tools" -> ToolSheet(vm)
                     "models" -> ChooseModel(vm)
                     "context" -> ContextSettings(vm)
@@ -602,7 +618,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         val context = vm.state.getJSONObject("context")
-                        FilledTonalButton({ vm.panel = "context" }, enabled = idle) {
+                        if (!web) FilledTonalButton({ vm.panel = "context" }, enabled = idle) {
                             Text(if (context.getBoolean("review")) "核对导入的提示词"
                                  else "系统提示词与历史 · ${context.getInt("rounds")} 轮")
                         }
@@ -628,7 +644,7 @@ class MainActivity : ComponentActivity() {
                         if (active != null) Row(Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton({ vm.panel = "preferences" }, enabled = idle) { Text("外观与快捷开场") }
-                            FilledTonalButton({ vm.loadUsage() }, enabled = idle) { Text("用量统计") }
+                            if (!web) FilledTonalButton({ vm.loadUsage() }, enabled = idle) { Text("用量统计") }
                         }
                         AccountList(vm, idle)
                         Text("支持 Native JSON 和旧版 My Grok ZIP。保留问答版本，可选恢复旧附件。",style=MaterialTheme.typography.bodySmall)
@@ -643,7 +659,9 @@ class MainActivity : ComponentActivity() {
                     "edit" -> Editor(vm, idle)
                     else -> {
                         Text(when(vm.panel) {
-                            "deleteAccount" -> "删除「${vm.editing?.getString("name")}」、用量统计及全部本地对话？"
+                            "deleteAccount" -> if (vm.editing?.optBoolean("web") == true)
+                                "删除「${vm.editing?.getString("name")}」中的全部本地记录？官网内容不受影响。"
+                                else "删除「${vm.editing?.getString("name")}」、用量统计及全部本地对话？"
                             "logout" -> "清除「${vm.editing?.getString("name")}」的 API Key 和代理密码？本地对话将保留。"
                             else -> "永久删除此对话？"
                         })

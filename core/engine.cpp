@@ -21,6 +21,7 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
     Query profiles(d,"SELECT id,name,model,proxy FROM profiles WHERE (?='' OR id=?) ORDER BY rowid",{owner,owner});
     while(profiles.next()) {
         Json p={{"name",profiles.get(1)},{"model",profiles.get(2)},{"proxy",profiles.get(3)},{"chats",Json::array()}};
+        if(webProfile(d,profiles.get(0))) p["web"]=true;
         if(chat.empty()) ChatContext::read(d,profiles.get(0),{}).exportTo(p);
         if(chat.empty() && Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{profiles.get(0)}).next()) p["follow"]=false;
         if(chat.empty()){
@@ -72,7 +73,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
     require(!profiles.empty(),"备份里没有账号");
     require(profiles.size()<=256,"单次最多导入 256 个账号");
     for(auto& p:profiles) {
-        require(p.size()==4+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders"))+size_t(p.contains("follow"))+size_t(p.contains("preferences")));
+        require(p.size()==4+size_t(p.contains("web"))+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders"))+size_t(p.contains("follow"))+size_t(p.contains("preferences")));
         Profile profile(p);
         auto original=profile.name;
         int suffix=1;
@@ -85,6 +86,10 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
             profile.name=original+tail;
         }
         auto id=addProfile(d,profile);
+        if(p.contains("web")){
+            require(p.at("web")==true && profile.proxy.empty() && profile.model=="grok-web","官网记录格式无效");
+            Query(d,"INSERT INTO web_profiles(owner) VALUES(?)",{id}).next();
+        }
         if(first.empty()) first=id;
         if(p.contains("preferences")) savePreferences(d,id,p.at("preferences"));
         if(!p.value("follow",true)) Query(d,"INSERT INTO manual_scroll(owner) VALUES(?)",{id}).next();
@@ -100,6 +105,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
             require(c.size()==3+size_t(c.contains("pinned"))+size_t(c.contains("context"))+size_t(c.contains("folder")));
             auto model=field(c,"model",128);
             require(model.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos);
+            if(p.contains("web")) require(model=="grok-web","官网对话格式无效");
             auto chat=addChat(d,id,model,field(c,"title",256));
             if(c.contains("folder")){
                 auto found=folders.find(field(c,"folder",96));
@@ -283,6 +289,8 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             return {{"backup",std::move(file)}};
         }
         if(op=="view") return snapshot(d,owner,chat,page,j.value("search",""),j.value("before",""));
+        if(!owner.empty() && (op=="probe" || op=="send" || op=="models") && webProfile(d,owner))
+            throw Error{"官网记录不使用 API，请在官网提问后粘贴回复"};
         if(op=="probe"){
             auto req=editedConnection(d,owner,j,proxyAddress(j),vault);
             checkKey(req.key);
@@ -373,7 +381,29 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             countReply(d,owner,model,attachments.info);
         } else {
             d.exec("BEGIN IMMEDIATE");
-            if(op=="save") {
+            if(op=="saveWeb"){
+                Profile p(Json{{"name",field(j,"name",96)},{"model","grok-web"},{"proxy",""}});
+                if(owner.empty()){
+                    require(chat.empty());
+                    owner=addProfile(d,p);
+                    Query(d,"INSERT INTO web_profiles(owner) VALUES(?)",{owner}).next();
+                }else{
+                    require(webProfile(d,owner),"请选择官网记录");
+                    Query(d,"UPDATE profiles SET name=? WHERE id=?",{p.name,owner}).next();
+                }
+            }else if(op=="record"){
+                require(webProfile(d,owner),"请选择官网记录");
+                auto q=field(j,"text",65536), a=field(j,"answer",1024*1024);
+                require(files.empty() && j.value("fork","").empty());
+                if(chat.empty()){
+                    chat=addChat(d,owner,"grok-web",titleFor(q));
+                    auto folder=selectedFolder(d,owner);
+                    if(!folder.empty() && folder!="-") fileChat(d,chat,folder);
+                }else Query(d,"SELECT id FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
+                addTurn(d,chat,q,a);
+                consumeDraft(d,owner,j.value("chat",""),"",q);
+            }else if(op=="save") {
+                require(owner.empty() || !webProfile(d,owner),"官网记录不能绑定 API 密钥");
                 Profile p(j);
                 auto req=editedConnection(d,owner,j,p.proxy,vault);
                 if(owner.empty()) owner=addProfile(d,p);
@@ -418,6 +448,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 require(title.find_first_of("\r\n\t")==Text::npos,"标题不能换行");
                 Query(d,"UPDATE chats SET title=? WHERE owner=? AND id=? RETURNING id",{title,owner,chat}).one();
             } else if(op=="switchModel") {
+                require(!webProfile(d,owner),"官网模型请在官网选择");
                 auto m=modelId(j);
                 if(chat.empty()) Query(d,"UPDATE profiles SET model=? WHERE id=? RETURNING id",{m,owner}).one();
                 else Query(d,"UPDATE chats SET model=? WHERE owner=? AND id=? RETURNING id",{m,owner,chat}).one();
@@ -442,11 +473,11 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             } else throw Error{"未知操作"};
         }
         // Editing an inactive account must not move the foreground conversation.
-        if((op=="save" || op=="logout" || op=="deleteAccount") && j.contains("returnOwner")){
+        if((op=="save" || op=="saveWeb" || op=="logout" || op=="deleteAccount") && j.contains("returnOwner")){
             owner=field(j,"returnOwner",32);
             chat=j.value("chat","");
         }
-        if(op=="save" || op=="activate" || op=="import" || op=="logout" || op=="deleteAccount"){
+        if(op=="save" || op=="saveWeb" || op=="activate" || op=="import" || op=="logout" || op=="deleteAccount"){
             if(!owner.empty()) Query(d,"INSERT INTO active_account(slot,owner) VALUES(1,?) "
                                        "ON CONFLICT(slot) DO UPDATE SET owner=excluded.owner",{owner}).next();
         }

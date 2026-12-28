@@ -97,7 +97,7 @@ internal fun JSONObject.folderName(id: String = optString("folder")): String {
             if (marked) add("草稿")
             if (row.optBoolean("pinned")) add("已置顶")
             if (folder.isEmpty() && row.optString("folder").isNotEmpty()) add(label(row.getString("folder")))
-            add(row.getString("model"))
+            add(if (vm.current?.optBoolean("web") == true) "官网记录" else row.getString("model"))
         }.joinToString(" · ")
         Surface(onClick = {
             if (selecting) selected = if (id in selected) selected - id else selected + id

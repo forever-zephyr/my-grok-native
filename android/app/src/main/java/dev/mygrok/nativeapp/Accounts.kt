@@ -14,9 +14,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
-private val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEmpty()
+internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEmpty()
 
-@Composable private fun SwitchWarning(name: String, cancel: () -> Unit, proceed: () -> Unit) {
+@Composable internal fun SwitchWarning(name: String, cancel: () -> Unit, proceed: () -> Unit) {
     AlertDialog(onDismissRequest = cancel, title = { Text("切换到「$name」？") },
         text = { Text("文字草稿会保留。未发送的附件和本次选择的工具会清空。") },
         confirmButton = { TextButton(proceed) { Text("继续切换") } },
@@ -43,7 +43,8 @@ private val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEmp
     for (p in matches.take(limit)) {
         val selected = p.getString("id") == vm.owner
         val draft = if (selected && vm.chat.isEmpty()) vm.draft.isNotEmpty() else p.optBoolean("hasDraft")
-        val details = listOfNotNull(p.getString("route"), p.getString("model"),
+        val details = if (p.optBoolean("web")) listOfNotNull("官网 · 手动记录", if (draft) "新对话有草稿" else null)
+            else listOfNotNull(p.getString("route"), p.getString("model"),
             if (!p.getBoolean("ready")) "待填 API Key" else null, if (draft) "新对话有草稿" else null)
         Surface(onClick = {
             if (selected) vm.panel = ""
@@ -57,12 +58,13 @@ private val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEmp
                         style = MaterialTheme.typography.titleMedium)
                     Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                 }
-                TextButton({ vm.edit(p) }, enabled = idle) { Text("编辑") }
+                TextButton({ if (p.optBoolean("web")) vm.editWeb(p) else vm.edit(p) }, enabled = idle) { Text("编辑") }
             }
         }
     }
     if (matches.size > limit) TextButton({ limit += 12 }) { Text("显示更多账号（还剩 ${matches.size - limit}）") }
     Button({ vm.edit(null) }, enabled = idle) { Text("添加账号") }
+    WebEntry(vm, idle)
     pending?.let { p ->
         SwitchWarning(p.getString("name"), { pending = null }) { pending = null; activate(p) }
     }

@@ -21,11 +21,12 @@ Json favoriteModels(Db& d,const Text& owner) {
 Text transcript(Db& d,const Text& owner,const Text& chat) {
     auto title=Query(d,"SELECT title FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
     Text markdown="# "+title+"\n\n";
+    const Text heading=webProfile(d,owner)?"## 回复（手动记录）":"## Grok";
     Query turns(d,"SELECT q,a FROM turns WHERE chat=? ORDER BY id",{chat});
     while(turns.next()){
         auto q=turns.get(0),a=turns.get(1);
         require(markdown.size()+q.size()+a.size()+48<=MaxFile,"对话超过 16 MiB 导出上限");
-        markdown+="## 我\n\n"+q+"\n\n## Grok\n\n"+a+"\n\n";
+        markdown+="## 我\n\n"+q+"\n\n"+heading+"\n\n"+a+"\n\n";
     }
     return markdown;
 }
@@ -36,11 +37,12 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
         Query selected(d,"SELECT owner FROM active_account WHERE slot=1");
         if(selected.next()) owner=selected.get(0);
     }
-    Query rows(d,"SELECT id,name,model,proxy,secret IS NOT NULL,EXISTS(SELECT 1 FROM drafts WHERE owner=profiles.id AND chat IS NULL) FROM profiles ORDER BY rowid");
+    Query rows(d,"SELECT id,name,model,proxy,secret IS NOT NULL,EXISTS(SELECT 1 FROM drafts WHERE owner=profiles.id AND chat IS NULL),EXISTS(SELECT 1 FROM web_profiles WHERE owner=profiles.id) FROM profiles ORDER BY rowid");
     while(rows.next()) {
         if(owner.empty()) owner=rows.get(0);
+        bool web=rows.get(6)=="1";
         accounts.push_back({{"id",rows.get(0)},{"name",rows.get(1)},{"model",rows.get(2)},
-                            {"proxy",rows.get(3)},{"route",routeName(rows.get(3))},{"hasDraft",rows.get(5)=="1"},{"ready",rows.get(4)=="1"}});
+                            {"proxy",rows.get(3)},{"web",web},{"route",web?"官网":routeName(rows.get(3))},{"hasDraft",rows.get(5)=="1"},{"ready",rows.get(4)=="1"}});
     }
     if (!owner.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
     auto folder=selectedFolder(d,owner);

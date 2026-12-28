@@ -335,5 +335,30 @@ class ClientTest {
         ui.onNodeWithText("包含已恢复的附件原件").performClick()
         ui.onNodeWithText("明文导出").assertIsNotEnabled()
         ui.onNodeWithText("取消").performClick()
+
+        // Record an existing question and answer without launching an external app.
+        ui.runOnIdle { client.panel = "accounts" }
+        ui.onNodeWithText("官网模式 · 无需 API Key").performScrollTo().performClick()
+        ui.onNodeWithText("创建本地记录").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.current?.optBoolean("web") == true }
+        ui.onNodeWithText("打开 Grok 官网").assertExists()
+        ui.onNodeWithText("记回复").assertIsNotEnabled()
+        ui.onNodeWithText("输入或粘贴提问").performTextInput("offline question")
+        ui.onNodeWithText("复制提问并打开官网").assertExists()
+        ui.onNodeWithText("记回复").performClick()
+        ui.onNodeWithText("保存问答").assertIsNotEnabled()
+        ui.onNodeWithText("粘贴或输入回复").performScrollTo().performTextInput("offline answer")
+        ui.onNodeWithText("保存问答").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.panel.isEmpty() && client.chat.isNotEmpty() }
+        ui.runOnIdle {
+            val turn = client.state.getJSONArray("turns").getJSONObject(0)
+            Assert.assertEquals("offline question", turn.getString("q"))
+            Assert.assertEquals("offline answer", turn.getString("a"))
+            Assert.assertEquals("", client.draft)
+            Assert.assertEquals("", client.manualAnswer)
+            Assert.assertFalse(client.current!!.getBoolean("ready"))
+        }
+        ui.onNodeWithText("发送").assertDoesNotExist()
+        ui.onNodeWithText("重新生成").assertDoesNotExist()
     }
 }

@@ -72,6 +72,7 @@ struct Db {
         exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;"
              "CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),"
              "name TEXT UNIQUE NOT NULL,model TEXT NOT NULL,proxy TEXT NOT NULL,secret BLOB);"
+             "CREATE TABLE IF NOT EXISTS web_profiles(owner TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS active_account(slot INTEGER PRIMARY KEY CHECK(slot=1),"
              "owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS favorites(owner TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,"
@@ -150,6 +151,9 @@ struct Query {
     }
 };
 
+inline bool webProfile(Db& d,const Text& owner){
+    return Query(d,"SELECT 1 FROM web_profiles WHERE owner=?",{owner}).next();
+}
 inline Text modelId(const Json& j) {
     auto id=trim(field(j,"model",128));
     require(id.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos,"模型 ID 无效");

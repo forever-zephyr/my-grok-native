@@ -79,6 +79,8 @@ import org.json.JSONObject
             }
             return@Column
         }
+        val web = vm.current?.optBoolean("web") == true
+        if (web) Text("手动记录的回复", style = MaterialTheme.typography.labelMedium)
         Response(vm, turn)
         Versions(vm,turn,"a",save)
         if (info != null) ResponseDetails(info)
@@ -88,8 +90,8 @@ import org.json.JSONObject
             TextButton({vm.reader.toggle(turn)}) {
                 Text(if(vm.reader.reading==turn.getString("id")) "停止" else "朗读")
             }
-            TextButton({ vm.branch(turn, false) }, enabled = available) { Text("编辑提问") }
-            TextButton({ vm.branch(turn, true) }, enabled = available) { Text("重新生成") }
+            if (!web) TextButton({ vm.branch(turn, false) }, enabled = available) { Text("编辑提问") }
+            if (!web) TextButton({ vm.branch(turn, true) }, enabled = available) { Text("重新生成") }
         }
     }
 }
