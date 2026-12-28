@@ -276,7 +276,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     fun view(id: String = owner, thread: String = "", page: Int = 0) =
         execute(command("view", id, thread).put("page", page))
 
-    fun execute(cmd: JSONObject, uri: Uri? = null, onProbe: ((JSONObject) -> Unit)? = null) {
+    fun execute(cmd: JSONObject, uri: Uri? = null, onPreview: ((JSONObject) -> Unit)? = null) {
         if (busy.isNotEmpty()) return
         val op = cmd.getString("op")
         val writing = op == "export" || op == "transcript" || op == "attachment"
@@ -343,7 +343,8 @@ class Client(app: Application) : AndroidViewModel(app) {
                         state = updated
                         panel = ""
                     }
-                    op == "probe" -> onProbe?.invoke(result)
+                    op == "probe" || op == "previewAccounts" -> onPreview?.invoke(result)
+                    op == "globalSearch" -> messageIndex = result
                     op == "models" -> {
                         val ids = result.getJSONArray("models")
                         modelNames = result.optJSONObject("names") ?: JSONObject()
@@ -374,7 +375,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                     else -> {
                         val accountChanged = owner != result.optString("owner") ||
                             (op == "logout" && cmd.optString("owner") == owner)
-                        if (op == "dav" || op == "import" || accountChanged || ((op == "loginGPT" || op == "save" || op == "saveLocal") && cmd.optString("owner") == owner)) {
+                        if (op == "batchProxy" || op == "dav" || op == "import" || accountChanged || ((op == "loginGPT" || op == "save" || op == "saveLocal") && cmd.optString("owner") == owner)) {
                             modelNames = JSONObject()
                             models = emptyList()
                             usage = JSONObject()
@@ -394,11 +395,12 @@ class Client(app: Application) : AndroidViewModel(app) {
                         panel = when {
                             op == "dav" && cmd.optString("action") == "check" -> "dav"
                             op == "favorite" -> "models"
+                            op in listOf("labels", "batchProxy", "addAccounts") -> "accounts"
                             op == "syncHistory" || op == "organize" || (op == "view" && cmd.optBoolean("history")) -> "history"
                             else -> ""
                         }
                         if(result.has("warning")) error=result.getString("warning")
-                        if (op == "import" || op == "syncHistory" || op == "dav") error = result.getString("summary")
+                        if (op == "import" || op == "addAccounts" || op == "syncHistory" || op == "dav") error = result.getString("summary")
                     }
                 }
             } catch (e: CancellationException) {
@@ -747,6 +749,10 @@ class MainActivity : ComponentActivity() {
                     "usage" -> UsagePanel(vm)
                     "preferences" -> PreferencesPanel(vm)
                     "dav" -> WebDav(vm, idle)
+                    "labels" -> LabelEditor(vm, idle)
+                    "batchProxy" -> BatchProxy(vm, idle)
+                    "batchImport" -> BatchImport(vm, idle)
+                    "globalSearch" -> GlobalSearch(vm, idle)
                     "accounts" -> {
                         Text("账号与备份",style=MaterialTheme.typography.headlineSmall)
                         if (active != null) Row(Modifier.horizontalScroll(rememberScrollState()),

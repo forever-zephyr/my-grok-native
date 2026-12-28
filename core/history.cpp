@@ -38,12 +38,16 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
         if(selected.next()) owner=selected.get(0);
     }
     Query rows(d,"SELECT id,name,model,proxy,secret IS NOT NULL,EXISTS(SELECT 1 FROM drafts WHERE owner=profiles.id AND chat IS NULL),EXISTS(SELECT 1 FROM web_profiles WHERE owner=profiles.id),"
-                 "EXISTS(SELECT 1 FROM local_profiles WHERE owner=profiles.id),g.owner IS NOT NULL,g.enabled,g.session IS NOT NULL FROM profiles LEFT JOIN chatgpt_profiles g ON g.owner=profiles.id ORDER BY profiles.rowid");
+                 "EXISTS(SELECT 1 FROM local_profiles WHERE owner=profiles.id),g.owner IS NOT NULL,g.enabled,g.session IS NOT NULL,"
+                 "l.category,l.tags,l.note,l.pinned,coalesce(l.recent,0) FROM profiles LEFT JOIN chatgpt_profiles g ON g.owner=profiles.id "
+                 "LEFT JOIN account_labels l ON l.owner=profiles.id ORDER BY profiles.rowid");
     while(rows.next()) {
         if(owner.empty()) owner=rows.get(0);
         bool web=rows.get(6)=="1",local=rows.get(7)=="1",gpt=rows.get(8)=="1";
         accounts.push_back({{"id",rows.get(0)},{"name",rows.get(1)},{"model",rows.get(2)},
                             {"proxy",rows.get(3)},{"web",web},{"local",local},{"chatgpt",gpt},{"signedIn",rows.get(10)=="1"},{"route",gpt?"ChatGPT · "+routeName(rows.get(3)):web?"官网":local?"本机":routeName(rows.get(3))},
+                            {"group",rows.get(11)},{"tags",rows.get(12)},{"note",rows.get(13)},
+                            {"pinned",rows.get(14)=="1"},{"recent",std::stoll(rows.get(15))},
                             {"hasDraft",rows.get(5)=="1"},{"ready",gpt?rows.get(9)=="1":local || rows.get(4)=="1"}});
     }
     if (!owner.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();

@@ -56,6 +56,7 @@ internal fun JSONObject.folderName(id: String = optString("folder")): String {
             Text(if (selecting) "取消选择" else "批量整理")
         }
     }
+    if (!selecting) FilledTonalButton({ vm.panel = "globalSearch" }, enabled = idle) { Text("全局搜索") }
     if (!selecting && vm.current?.optBoolean("chatgpt") == true) {
         FilledTonalButton({ vm.exportScope = "syncHistory" }, enabled = idle) { Text("同步 ChatGPT 历史") }
     }

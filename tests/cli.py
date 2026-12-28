@@ -88,4 +88,18 @@ with tempfile.TemporaryDirectory() as work:
     assert 'offline' not in backup.read_text()
     run('--db', Path(work, 'copy.db'), 'import', backup)
     assert len(json.loads(run('exec', stdin='{"op":"view"}').stdout)['accounts']) == 3
+    assert json.loads(run('search', 'TWO').stdout)['items'][0]['name'] == 'offline'
+    run('search', 'abc', '0', fail=True)
+    run('--owner', owner, 'labels', 'Work', 'CPU', 'local only', 'pin')
+    assert json.loads(run('accounts').stdout)[0]['pinned']
+    listing = Path(work, 'accounts.csv')
+    listing.write_text('name,type,group\noffline,web,Team\nspare,api,Team\n')
+    preview = json.loads(run('batch', listing).stdout)
+    assert preview['added'] == preview['skipped'] == 1 and len(json.loads(run().stdout)) == 3
+    run('batch', listing, '--confirm')
+    spare = next(p['id'] for p in json.loads(run().stdout) if p['name'] == 'spare')
+    run('proxy', 'http://localhost:8888', '--confirm', spare, owner, fail=True)
+    run('proxy', 'http://localhost:8888', '--confirm', spare)
+    assert next(p for p in json.loads(run().stdout) if p['id'] == spare)['route'] == 'HTTP'
+    run('proxy', 'direct', '--confirm', spare)
     print('Packaged CLI: version, logs, vault, chat, history, encrypted restore passed')

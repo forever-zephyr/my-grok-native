@@ -13,6 +13,13 @@ inline void fillSavedCredentials(Request& req,const Text& owner,const Text& secr
     }else if(req.key.empty()) req.key=saved;
 }
 
+inline void storeApiKey(Db& d,const Text& id,const Text& key,const Text& proxy,const Text& auth,const Vault& vault){
+    Json bundle={{"key",key},{"proxy",proxy},{"auth",auth}};
+    Query update(d,"UPDATE profiles SET secret=?2 WHERE id=?1",{id});
+    update.blob(2,vault(true,id,"v1\n"+bundle.dump()));
+    update.next();
+}
+
 inline void validateProxyAuth(Request&,const Json&);
 // Preview and save must resolve exactly the same inputs. Only reuse a proxy
 // password when the entire saved address, including its protocol, matches.

@@ -28,14 +28,25 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
     var pending by remember { mutableStateOf<JSONObject?>(null) }
     var limit by remember(query) { mutableIntStateOf(12) }
     val accounts = remember(vm.state) { vm.accounts }
-    val matches = remember(accounts, query) {
+    var group by remember { mutableStateOf("") }
+    val matches = remember(accounts, query, group) {
         val term = query.trim()
-        accounts.filter { p -> listOf("name", "model", "route").any { p.getString(it).contains(term, true) } }
-            .sortedByDescending { it.getString("id") == vm.owner }
+        accounts.filter { it.matchesAccount(term) && (group.isEmpty() || it.optString("group") == group) }
+            .sortedWith(compareByDescending<JSONObject> { it.optBoolean("pinned") }.thenByDescending { it.optLong("recent") })
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
+        TextButton({ vm.panel = "batchImport" }, enabled = idle) { Text("批量导入") }
+        if (accounts.isNotEmpty()) TextButton({ vm.panel = "batchProxy" }, enabled = idle) { Text("批量代理") }
+        if (accounts.isNotEmpty()) TextButton({ vm.panel = "globalSearch" }, enabled = idle) { Text("全局搜索") }
+    }
+    val groups = accounts.map { it.optString("group") }.filter { it.isNotEmpty() }.distinct()
+    if (groups.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(group.isEmpty(), { group = "" }, { Text("全部分组") }, enabled = idle)
+        groups.forEach { FilterChip(group == it, { group = it }, { Text(it) }, enabled = idle) }
     }
     if (accounts.size > 1) {
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text("搜索账号、模型或连接方式") }, enabled = idle,
+            label = { Text("搜索账号、分组、备注、模型或连接方式") }, enabled = idle,
             trailingIcon = { if (query.isNotEmpty()) TextButton({ query = "" }) { Text("清除") } })
     }
     fun activate(p: JSONObject) = vm.execute(command("activate", p.getString("id")))
@@ -59,10 +70,13 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
             color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text((if (selected) "当前 · " else "") + p.getString("name"),
+                    Text((if (p.optBoolean("pinned")) "★ " else "") + (if (selected) "当前 · " else "") + p.getString("name"),
                         style = MaterialTheme.typography.titleMedium)
+                    val labels = listOf("group", "tags", "note").map { p.optString(it) }.filter { it.isNotEmpty() }
+                    if (labels.isNotEmpty()) Text(labels.joinToString(" · "), maxLines = 2, style = MaterialTheme.typography.bodySmall)
                     Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                 }
+                TextButton({ vm.editing = p; vm.panel = "labels" }, enabled = idle) { Text("整理") }
                 TextButton({ when {
                     p.optBoolean("web") -> vm.editWeb(p)
                     p.optBoolean("chatgpt") -> vm.editGPT(p)
@@ -140,7 +154,7 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
     if (vm.busy == "probe") TextButton(vm::cancel) { Text("停止测试") }
     else FilledTonalButton({
         check = null
-        vm.execute(settings("probe"), onProbe = { check = it })
+        vm.execute(settings("probe"), onPreview = { check = it })
     }, enabled = idle && (saved || key.isNotBlank())) { Text("测试连接并获取模型") }
     check?.let { result ->
         val ids = result.getJSONArray("models")

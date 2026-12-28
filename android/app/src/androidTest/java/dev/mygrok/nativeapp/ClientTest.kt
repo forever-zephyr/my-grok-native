@@ -246,7 +246,7 @@ class ClientTest {
         }
         val currentName = ui.runOnIdle { client.current!!.getString("name") }
         ui.onNodeWithText(currentName).performClick()
-        val search = ui.onNodeWithText("搜索账号、模型或连接方式")
+        val search = ui.onNodeWithText("搜索账号、分组、备注、模型或连接方式")
         search.performScrollTo().performTextInput("no-match")
         ui.onNodeWithText("没有匹配的账号").assertExists()
         search.performTextReplacement("TESTING")
@@ -458,5 +458,47 @@ class ClientTest {
         ui.onNodeWithText("选择导出文件").assertIsEnabled()
         ui.onNodeWithText("取消").performClick()
         ui.runOnIdle { Assert.assertEquals("", client.exportScope) }
+
+        // Look up a reply from another profile, jump to its original turn and persist the switch.
+        ui.runOnIdle { client.panel = "history" }
+        ui.onNodeWithText("全局搜索").performScrollTo().performClick()
+        ui.onNodeWithText("标题、提问或回复").performTextInput("OFFLINE ANSWER")
+        ui.onNodeWithText("搜索全部账号").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.messageIndex.has("query") }
+        ui.onNodeWithText("回复 · offline answer").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.current?.optBoolean("web") == true }
+        ui.runOnIdle {
+            Assert.assertEquals("a", client.state.getJSONObject("target").getString("side"))
+            client.panel = "accounts"
+        }
+        ui.onNodeWithText("批量导入").performScrollTo().performClick()
+        ui.onNodeWithText("账号清单").performTextInput("name,type,group\nExtra,api,Mobile\nTesting,api,Mobile")
+        ui.onNodeWithText("预览清单").performScrollTo().performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithText("确认新增").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("新增 1 个 · 跳过重名 1 个").assertExists()
+        ui.onNodeWithText("确认新增").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "accounts" }
+        ui.onNodeWithText("知道了").performClick()
+        ui.onNodeWithText("搜索账号、分组、备注、模型或连接方式").performScrollTo().performTextInput("Extra")
+        ui.onNodeWithText("整理").performScrollTo().performClick()
+        ui.onNodeWithText("备注").performScrollTo().performTextInput("Pinned")
+        ui.onNode(isToggleable() and isOff()).performScrollTo().performClick()
+        ui.onNodeWithText("保存整理").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "accounts" }
+        ui.onNodeWithText("★ Extra").assertExists()
+        ui.onNodeWithText("批量代理").performScrollTo().performClick()
+        ui.onNodeWithText("筛选账号或分组").performScrollTo().performTextInput("Mobile")
+        ui.onNodeWithText("选中筛选结果").performScrollTo().performClick()
+        ui.onNodeWithText("代理地址（留空直连）").performScrollTo().performTextInput("http://localhost:8000")
+        ui.onNodeWithText("核对更改").performScrollTo().performClick()
+        ui.onNodeWithText("修改 1 个账号的代理？").assertExists()
+        ui.onNodeWithText("确认修改").performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "accounts" }
+        ui.runOnIdle {
+            val extra = client.accounts.single { it.getString("name") == "Extra" }
+            Assert.assertEquals("http://localhost:8000", extra.getString("proxy"))
+            Assert.assertEquals("Pinned", extra.getString("note"))
+            Assert.assertTrue(client.current!!.getBoolean("web"))
+        }
     }
 }

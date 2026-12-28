@@ -1,3 +1,4 @@
+#include "directory.hpp"
 #include "config.hpp"
 #include "chatgpt.hpp"
 #include "inputs.hpp"
@@ -269,6 +270,30 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         Text op=field(j,"op",16), owner=j.value("owner",""), chat=j.value("chat","");
         int page=j.value("page",0);
         require(page>=0 && page<=100000 && owner.size()<=32 && chat.size()<=32);
+        if(op=="globalSearch" || op=="previewAccounts" || op=="openResult" ||
+           op=="labels" || op=="batchProxy" || op=="addAccounts"){
+            d.exec((op=="globalSearch" || op=="previewAccounts")?"BEGIN":"BEGIN IMMEDIATE");
+            Json result;
+            if(op=="globalSearch") result=searchAll(d,j,page);
+            else if(op=="previewAccounts") result=importAccounts(d,j,false);
+            else if(op=="openResult"){
+                require(!owner.empty() && !chat.empty());
+                selectAccount(d,owner);
+                result=j.at("side")=="title"?snapshot(d,owner,chat,0):jumpTurn(d,owner,chat,0,j);
+            }else{
+                Text summary;
+                if(op=="labels") updateLabels(d,j);
+                else if(op=="batchProxy") updateProxies(d,j,vault);
+                else{
+                    auto report=importAccounts(d,j,true);
+                    summary="新增 "+report.at("added").dump()+" 个账号，跳过重名 "+report.at("skipped").dump()+" 个";
+                }
+                result=snapshot(d,owner,chat,0,"",j.value("before",""));
+                if(!summary.empty()) result["summary"]=summary;
+            }
+            d.exec("COMMIT");
+            return result;
+        }
         if(op=="find" || op=="quote" || op=="mark" || op=="index" || op=="jump"){
             d.exec((op=="quote" || op=="mark")?"BEGIN IMMEDIATE":"BEGIN");
             Json result;
@@ -513,11 +538,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 }
                 if(!req.key.empty()) {
                     checkKey(req.key);
-                    Query update(d,"UPDATE profiles SET secret=? WHERE id=?");
-                    Json bundle={{"key",req.key},{"proxy",p.proxy},{"auth",req.proxyAuth}};
-                    update.blob(1,vault(true,owner,"v1\n"+bundle.dump()));
-                    require(sqlite3_bind_text(update.stmt.get(),2,owner.data(),int(owner.size()),SQLITE_TRANSIENT)==SQLITE_OK);
-                    update.next();
+                    storeApiKey(d,owner,req.key,p.proxy,req.proxyAuth,vault);
                 }
             } else if(op=="activate"){
                 require(!owner.empty() && chat.empty(),"请选择账号");
@@ -585,8 +606,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             chat=j.value("chat","");
         }
         if(op=="loginGPT" || op=="save" || op=="saveLocal" || op=="saveWeb" || op=="activate" || op=="import" || op=="logout" || op=="deleteAccount"){
-            if(!owner.empty()) Query(d,"INSERT INTO active_account(slot,owner) VALUES(1,?) "
-                                       "ON CONFLICT(slot) DO UPDATE SET owner=excluded.owner",{owner}).next();
+            if(!owner.empty()) selectAccount(d,owner);
         }
         auto result=(op=="version" || op=="context" || op=="organize" || op=="deleteTurn")?snapshot(d,owner,chat,page,j.value("search",""),j.value("before","")):
                                   snapshot(d,owner,chat,0);

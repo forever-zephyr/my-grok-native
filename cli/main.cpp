@@ -87,6 +87,10 @@ void help(){
   model 模型            切换默认模型，指定 --chat 时仅切换该对话
   代理认证              api/login 可通过 MYGROK_PROXY_AUTH 提供 用户名:密码
   use ID                切换账号
+  labels 分组 标签 备注 pin|normal   整理当前账号，空字符串清除对应字段
+  proxy 地址 --confirm ID...   批量修改 Grok API 代理，地址 direct 表示直连
+  batch 路径 [--confirm]   预览 CSV 或 JSON 账号清单，确认后仅新增，重名跳过
+  search 关键词 [页码]   搜索所有本机账号，每页 30 条，从 1 开始
   models                刷新模型
   history [页码]        列出对话，从 1 开始，每页最多 50 条
   ask 问题              流式对话，问题为 - 时读取标准输入
@@ -111,6 +115,10 @@ void help(){
 凭据使用 MYGROK_VAULT_PASSWORD（至少 12 字节）加密保存，可在终端按提示输入。
 示例
   mygrok accounts
+  mygrok --owner ACCOUNT labels 工作 项目组 "每周核对" pin
+  mygrok proxy socks5h://localhost:1080 --confirm ID1 ID2
+  mygrok batch list.csv --confirm
+  mygrok search 会议 2
   mygrok --db ./chat.db --owner ACCOUNT --chat CHAT -d -color ask "继续"
 )";
 }
@@ -217,12 +225,36 @@ int execute(int argc,char** argv){
             j["key"]=secret("MYGROK_API_KEY","Grok API Key: ");
         }
     }else if(cmd=="use"){j["op"]="activate";j["owner"]=next();}
-    else if(cmd=="accounts" || cmd=="history" || cmd=="show"){
+    else if(cmd=="labels"){
+        j["op"]="labels";
+        if(owner.empty()) j["owner"]=call(R"({"op":"view"})").at("owner");
+        j["id"]=j.at("owner");
+        j["group"]=next();j["tags"]=next();j["note"]=next();
+        auto mode=next();
+        require(mode=="pin" || mode=="normal","请选择 pin 或 normal");
+        j["pinned"]=mode=="pin";
+    }else if(cmd=="proxy"){
+        auto proxy=next();
+        require(!proxy.empty() && next()=="--confirm","请用 proxy 地址 --confirm ID... 确认批量修改");
+        j["op"]="batchProxy";j["confirmed"]=true;j["proxy"]=proxy=="direct"?"":proxy;
+        j["ids"]=Json::array();
+        while(pos<argc) j["ids"].push_back(next());
+    }else if(cmd=="batch"){
+        std::ifstream input(next(),std::ios::binary);
+        require(bool(input),"无法打开账号清单");
+        j["op"]="previewAccounts";j["text"]=readFile(input);
+        if(pos<argc){
+            require(next()=="--confirm","请先预览清单，用 --confirm 确认新增");
+            auto report=call(j.dump());
+            j["preview"]=report.at("items");j["op"]="addAccounts";
+        }
+    }else if(cmd=="accounts" || cmd=="history" || cmd=="show" || cmd=="search"){
         j["op"]="view";
+        if(cmd=="search"){j["op"]="globalSearch";j["query"]=next();}
         if(cmd=="show"){
             j["chat"]=next();
             if(pos<argc) j["before"]=next();
-        }else if(cmd=="history" && pos<argc){
+        }else if((cmd=="history" || cmd=="search") && pos<argc){
             auto page=next();
             require(!page.empty() && page.size()<=6 && page.find_first_not_of("0123456789")==Text::npos &&
                     std::stoi(page)>0 && std::stoi(page)<=100001,"请输入有效页码（从 1 开始）");
@@ -242,7 +274,15 @@ int execute(int argc,char** argv){
     if(cmd=="export" || cmd=="config") createFile(out,result.at("backup").dump());
     else if(cmd=="dav") std::cout<<result.at("summary").get<Text>()<<'\n';
     else if(cmd=="ask"){std::cout<<'\n';logLine("INFO","对话 ID "+result.at("chat").get<Text>());}
-    else if(cmd=="accounts") std::cout<<result.at("accounts").dump(2)<<'\n';
+    else if(cmd=="accounts"){
+        auto& accounts=result.at("accounts");
+        std::stable_sort(accounts.begin(),accounts.end(),[](const Json& a,const Json& b){
+            if(a.at("pinned")!=b.at("pinned")) return a.at("pinned")==true;
+            return a.at("recent")>b.at("recent");
+        });
+        std::cout<<accounts.dump(2)<<'\n';
+    }else if(cmd=="batch" && result.contains("summary")) std::cout<<result.at("summary").get<Text>()<<'\n';
+    else if(cmd=="labels" || cmd=="proxy") std::cout<<"已更新账号设置\n";
     else if(cmd=="history"){
         std::cout<<result.at("chats").dump(2)<<'\n';
         if(result.value("more",false)) logLine("INFO","下一页使用 history "+std::to_string(result.at("page").get<int>()+2));

@@ -264,7 +264,7 @@ void layout(){
         place(Accounts,14,16,173,320);place(UsageButton,193,14,69,32);
         place(Add,14,55,54,34);place(Edit,74,55,54,34);place(FindAccount,134,55,61,34);place(Preferences,201,55,61,34);
         msg(Accounts,CB_SETDROPPEDWIDTH,px(425));
-        EnableWindow(controls[FindAccount],!busy && !state.at("accounts").empty());
+        EnableWindow(controls[FindAccount],!busy);
         EnableWindow(controls[Preferences],!busy && state.contains("preferences") && !from(state,"owner").empty());
         place(NewChat,14,101,120,36);place(ChatSettings,142,101,120,36);
         place(SearchText,14,147,182,30);place(SearchButton,202,146,60,32);
@@ -696,6 +696,7 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
                 if(smoke || reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",wide(url).c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
                     throw Error{"无法打开系统浏览器"};
             });
+            if(operation=="previewAccounts" && !completed.contains("error")) completed["text"]=std::move(cmd.at("text"));
             if(operation=="attachment" && completed.contains("bytes"))
                 writeBackup(file,completed.at("bytes").get_binary());
             if(operation=="transcript" && completed.contains("markdown"))
@@ -706,6 +707,7 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
         PostMessageW(win,Finished,0,0);
     });
 }
+void confirmImport(Json);
 void showUsage(const Json& report);
 void showIndex(const Json& index);
 void action(int id,int code);
@@ -767,7 +769,13 @@ void finish(){
         set(Status,operation=="clearUsage"?"已清空当前账号的本机统计":"仅统计本机成功保存的回复");
         showUsage(report);
         return;
-    }else if(operation=="index"){
+    }else if(operation=="previewAccounts"){
+        auto report=std::move(completed);
+        completed=Json::object();
+        layout();
+        confirmImport(std::move(report));
+        return;
+    }else if(operation=="index" || operation=="globalSearch"){
         auto index=std::move(completed);
         completed=Json::object();
         layout();
@@ -802,7 +810,7 @@ void finish(){
     else if(operation=="transcript") set(Status,"已保存 Markdown 明文对话");
     else{
         bool accountChanged=operation=="logout" || completed.at("owner")!=state.at("owner");
-        if(accountChanged || operation=="dav" || operation=="import" || operation=="save" || operation=="loginGPT"){catalog=Json::array();modelNames=Json::object();}
+        if(accountChanged || operation=="batchProxy" || operation=="dav" || operation=="import" || operation=="save" || operation=="loginGPT"){catalog=Json::array();modelNames=Json::object();}
         if(operation=="send" || operation=="record" || accountChanged || completed.at("chat")!=state.at("chat")){
             manualAnswer.clear();
             attachments.clear();enabledTools.clear();mediaLabels();
@@ -813,6 +821,9 @@ void finish(){
         if(isGPT()) set(Status,current().value("ready",false)?"使用 ChatGPT 套餐 · 仅文字 · Ctrl + U 管理用量":"请编辑账号，登录并授权使用 ChatGPT 套餐");
         if(isLocal()) set(Status,"本机模型 · 仅文字 · 127.0.0.1:8080 · 请确认端口由可信服务使用");
         if(isWeb()) set(Status,"官网模式 · Ctrl + Enter 记录回复 · Ctrl + N 新对话 · 仅本机保存");
+        if(operation=="addAccounts") set(Status,from(state,"summary"));
+        if(operation=="batchProxy") set(Status,"已更新所选 API 账号的代理");
+        if(operation=="labels") set(Status,"已保存账号分组、标签、备注和置顶设置");
         if(operation=="find") set(Status,"F3 查找更早结果   ·   Shift + F3 查找较新结果   ·   Ctrl + F 重新查找");
         if(operation=="deleteTurn") set(Status,"已删除本轮问答，其他轮次保留");
         if(operation=="dav" && state.contains("summary") && !smoke)
@@ -857,7 +868,9 @@ void switchAccount(size_t index){
     if(index>=accounts.size() || accounts[index].at("id")==state.at("owner")) return;
     if(confirmSwitch(from(accounts[index],"name"))) begin({{"op","activate"},{"owner",accounts[index].at("id")}});
 }
-INT_PTR CALLBACK accountDialog(HWND h,UINT m,WPARAM wp,LPARAM){
+Json directoryCommand(const Text&);
+INT_PTR CALLBACK accountDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_INITDIALOG) SetWindowLongPtrW(h,DWLP_USER,lp);
     auto list=GetDlgItem(h,812);
     if(m==WM_INITDIALOG || (m==WM_COMMAND && LOWORD(wp)==811 && HIWORD(wp)==EN_CHANGE)){
         wchar_t term[129]{};
@@ -866,9 +879,17 @@ INT_PTR CALLBACK accountDialog(HWND h,UINT m,WPARAM wp,LPARAM){
         SendMessageW(list,LB_RESETCONTENT,0,0);
         const auto& accounts=state.at("accounts");
         int selected=0;
-        for(size_t i=0;i<accounts.size();++i){
+        std::vector<size_t> order;
+        for(size_t i=0;i<accounts.size();++i) order.push_back(i);
+        std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){
+            if(accounts[a].at("pinned")!=accounts[b].at("pinned")) return accounts[a].at("pinned")==true;
+            return accounts[a].at("recent")>accounts[b].at("recent");
+        });
+        for(auto i:order){
             const auto& p=accounts[i];
             auto label=accountLabel(p);
+            if(p.at("pinned")==true) label=L"★ "+label;
+            for(auto key:{"group","tags","note"}) if(!from(p,key).empty()) label+=L" · "+wide(from(p,key));
             if(*term && FindStringOrdinal(FIND_FROMSTART,label.c_str(),-1,term,-1,TRUE)<0) continue;
             bool active=p.at("id")==state.at("owner");
             if(active) label=L"当前 · "+label;
@@ -882,7 +903,10 @@ INT_PTR CALLBACK accountDialog(HWND h,UINT m,WPARAM wp,LPARAM){
         SendMessageW(list,WM_SETREDRAW,TRUE,0);
         InvalidateRect(list,nullptr,TRUE);
         EnableWindow(GetDlgItem(h,IDOK),count>0);
-        SetDlgItemTextW(h,813,count?L"双击或按回车切换":L"没有匹配的账号");
+        EnableWindow(GetDlgItem(h,814),count>0);
+        EnableWindow(GetDlgItem(h,817),*term!=0);
+        SendMessageW(list,LB_SETHORIZONTALEXTENT,px(8000),0);
+        SetDlgItemTextW(h,813,count?L"置顶优先 · 最近使用在前":L"可用上方关键词搜索对话");
         if(m==WM_INITDIALOG){
             SendDlgItemMessageW(h,811,EM_SETLIMITTEXT,128,0);
             if(smoke){
@@ -894,6 +918,21 @@ INT_PTR CALLBACK accountDialog(HWND h,UINT m,WPARAM wp,LPARAM){
     }
     if(m!=WM_COMMAND) return FALSE;
     if(LOWORD(wp)==IDCANCEL){EndDialog(h,0);return TRUE;}
+    if(LOWORD(wp)>=814 && LOWORD(wp)<=817){
+        auto& cmd=*reinterpret_cast<Json*>(GetWindowLongPtrW(h,DWLP_USER));
+        if(LOWORD(wp)==814){
+            auto row=SendMessageW(list,LB_GETCURSEL,0,0);
+            if(row<0) return TRUE;
+            cmd=state.at("accounts").at(size_t(SendMessageW(list,LB_GETITEMDATA,row,0)));
+            cmd["op"]="labels";cmd["owner"]=state.at("owner");cmd["chat"]=state.at("chat");cmd["before"]=from(state,"before");
+        }else if(LOWORD(wp)==817){
+            wchar_t text[129]{};
+            GetDlgItemTextW(h,811,text,129);
+            cmd={{"op","globalSearch"},{"query",utf8(text)}};
+        }else cmd=directoryCommand(LOWORD(wp)==815?"batchProxy":"previewAccounts");
+        EndDialog(h,0);
+        return TRUE;
+    }
     if(LOWORD(wp)==IDOK || (LOWORD(wp)==812 && HIWORD(wp)==LBN_DBLCLK)){
         auto row=SendMessageW(list,LB_GETCURSEL,0,0);
         if(row>=0) EndDialog(h,1+SendMessageW(list,LB_GETITEMDATA,row,0));
@@ -902,6 +941,8 @@ INT_PTR CALLBACK accountDialog(HWND h,UINT m,WPARAM wp,LPARAM){
     }
     return FALSE;
 }
+#include "directory.hpp"
+
 #include "webdav.hpp"
 struct BackupPrompt {
     bool save;
@@ -1230,13 +1271,17 @@ INT_PTR CALLBACK indexDialog(HWND dialog,UINT m,WPARAM wp,LPARAM lp){
         const bool saved=index.at("saved").get<bool>();
         const auto& items=index.at("items");
         const int page=index.at("page").get<int>();
-        SetWindowTextW(dialog,saved?L"消息收藏 · 当前账号":L"对话目录");
+        const bool global=index.contains("query");
+        SetWindowTextW(dialog,global?L"全局搜索 · 所有本地账号":saved?L"消息收藏 · 当前账号":L"对话目录");
         Wide hint=items.empty()?L"暂无收藏。请在「更多…」中收藏提问或回复。":
             (saved?L"全部文件夹 · 最近收藏在前":L"按提问定位 · 最新在前");
+        if(global) hint=(items.empty()?L"没有匹配的对话 · ":L"每个对话最近的匹配 · ")+previewText(from(index,"query"),24);
         hint+=L"    第 "+std::to_wstring(page+1)+L" 页";
         SetDlgItemTextW(dialog,741,hint.c_str());
         for(const auto& row:items){
             Wide label;
+            if(global) label=wide(from(row,"name"))+L" · "+previewText(from(row,"title"),28)+
+                (row.at("side")=="title"?L" · 标题匹配":row.at("side")=="a"?L" · 回复  ":L" · 提问  ");
             if(saved) label=(row.at("side")=="q"?L"提问 · ":L"回复 · ")+
                 previewText(row.at("title").get_ref<const Text&>(),24)+L"   ";
             label+=wide(from(row,"preview"));
@@ -1261,10 +1306,15 @@ INT_PTR CALLBACK indexDialog(HWND dialog,UINT m,WPARAM wp,LPARAM lp){
 void showIndex(const Json& index){
     auto choice=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(740),win,indexDialog,(LPARAM)&index);
     if(choice==743 || choice==744){
-        loadIndex(index.at("saved").get<bool>(),index.at("page").get<int>()+(choice==743?-1:1));
+        int page=index.at("page").get<int>()+(choice==743?-1:1);
+        if(index.contains("query")) begin({{"op","globalSearch"},{"query",index.at("query")},{"page",page}});
+        else loadIndex(index.at("saved").get<bool>(),page);
     }else if(choice>=100 && size_t(choice-100)<index.at("items").size()){
         const auto& row=index.at("items")[size_t(choice-100)];
-        begin({{"op","jump"},{"owner",state.at("owner")},{"chat",row.at("chat")},
+        bool global=index.contains("query");
+        if(global && (row.at("owner")!=state.at("owner") || row.at("chat")!=state.at("chat")) &&
+           !confirmSwitch(from(row,"name"))) return;
+        begin({{"op",global?"openResult":"jump"},{"owner",global?row.at("owner"):state.at("owner")},{"chat",row.at("chat")},
                {"turn",row.at("turn")},{"side",row.at("side")}});
     }
 }
@@ -1898,8 +1948,7 @@ void action(int id,int code){
         break;
     }
     case FindAccount:{
-        auto result=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(810),win,accountDialog,0);
-        if(result>0) switchAccount(size_t(result-1));
+        manageAccounts();
         break;
     }
     case Accounts:
@@ -1985,7 +2034,7 @@ void action(int id,int code){
 void initialize(){
     dpi=int(GetDpiForWindow(win));
     create(Accounts,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
-    button(Add,L"添加");button(Edit,L"编辑");button(FindAccount,L"搜索…");button(Preferences,L"偏好…");button(UsageButton,L"用量…");
+    button(Add,L"添加");button(Edit,L"编辑");button(FindAccount,L"账号…");button(Preferences,L"偏好…");button(UsageButton,L"用量…");
     create(FolderList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
     button(Organize,L"整理…");
     create(History,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,true);
@@ -2303,6 +2352,23 @@ int launch(HINSTANCE instance,int show){
         saved=saved && isLocal() && from(current(),"model")=="local" && value(Header)=="本机" &&
               from(state,"webLink").empty() && value(Send)=="发送";
         saved=saved && editGPT(false) && isLocal();
+        auto labels=current();
+        labels["op"]="labels";labels["owner"]=state.at("owner");
+        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(880),win,directoryDialog,(LPARAM)&labels)!=IDOK) return 26;
+        begin(std::move(labels));
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && current().at("pinned")==true && from(current(),"group")=="Team";
+        auto batch=directoryCommand("batchProxy");
+        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(890),win,directoryDialog,(LPARAM)&batch)!=IDOK) return 27;
+        begin(std::move(batch));
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && value(Status)=="已更新所选 API 账号的代理";
+        begin({{"op","previewAccounts"},{"text","name,type\nPackaged,web"}});
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && from(state.at("accounts").back(),"name")=="Packaged";
+        begin({{"op","globalSearch"},{"query","offline question"}});
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && isWeb() && state.contains("target") && !from(state,"webLink").empty();
         auto data=run(path,R"({"op":"export"})",protect,{},stop);
         DeleteFileW(db);
         DestroyWindow(win);DeleteObject(font);
@@ -2336,6 +2402,12 @@ int launch(HINSTANCE instance,int show){
             if(m.wParam==VK_OEM_COMMA){action(Preferences,0);continue;}
             if(m.wParam=='B'){action(Bookmarks,0);continue;}
             if(m.wParam=='J'){action(Outline,0);continue;}
+            if(m.wParam=='F' && (GetKeyState(VK_SHIFT)&0x8000)){
+                auto term=value(SearchText);
+                if(!term.empty()) begin({{"op","globalSearch"},{"query",term}});
+                else {SetFocus(controls[SearchText]);set(Status,"输入关键词，按 Ctrl + Shift + F 搜索所有账号");}
+                continue;
+            }
             if(m.wParam=='F'){action(FindMessage,0);continue;}
             if(m.wParam==VK_RETURN && m.hwnd==controls[Draft]){action(Send,0);continue;}
             if(m.wParam=='N'){action(NewChat,0);continue;}
