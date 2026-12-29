@@ -33,7 +33,7 @@ HWND win,controls[End]{};
 HFONT font;
 Json state={{"accounts",Json::array()},{"chats",Json::array()},{"turns",Json::array()},
             {"owner",""},{"chat",""},{"page",0},{"more",false}};
-Text path,editing,operation,anchor,beforeEdit,manualAnswer;
+Text path,editing,operation,anchor,beforeEdit,manualAnswer,exportCredential;
 Json catalog=Json::array(),modelNames=Json::object();
 bool refreshing=false;
 bool settings=false,busy=false,closing=false,smoke=false;
@@ -632,7 +632,9 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
     KillTimer(win,4);
     auto draft=captureDraft();
     draftDirty=false;
-    operation=from(cmd,"op");busy=true;stop=false;pending.clear();
+    operation=from(cmd,"op");
+    exportCredential=operation=="export"?cmd.value("credential",Text{}):Text{};
+    busy=true;stop=false;pending.clear();
     if(operation=="loginGPT"){
         copyLogin=cmd.value("copyLogin",false);
         cmd.erase("copyLogin");
@@ -842,9 +844,8 @@ void finish(){
         restoreDraft(completed.at("draft"));
         set(Status,"已将引用追加到草稿，补充内容后再发送");
     }else if(operation=="export"){
-        auto credential=cmd.value("credential",Text{});
-        set(Status,credential=="chatgpt"?"ChatGPT 登录凭据已加密导出":
-                  credential=="grok_api"?"Grok API Key 已加密导出":"备份已保存，不含 API Key");
+        set(Status,exportCredential=="chatgpt"?"ChatGPT 登录凭据已加密导出":
+                  exportCredential=="grok_api"?"Grok API Key 已加密导出":"备份已保存，不含 API Key");
     }
     else if(operation=="attachment") set(Status,"附件已另存，请确认来源可信后再打开");
     else if(operation=="transcript") set(Status,"已保存 Markdown 明文对话");
