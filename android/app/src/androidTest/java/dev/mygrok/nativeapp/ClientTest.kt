@@ -456,7 +456,7 @@ class ClientTest {
         ui.onNodeWithText("管理套餐用量 ↗").assertExists()
         // Exercise the JNI loopback listener without opening a browser or contacting a provider.
         ui.onNodeWithText("复制授权链接").performScrollTo().performClick()
-        ui.waitUntil(15000) { client.loginLinkCopied }
+        ui.waitUntil(15000) { client.loginCopies == 1 }
         val copied = ui.runOnIdle {
             val clip = checkNotNull(clipboard.primaryClip)
             Assert.assertTrue(clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
@@ -467,15 +467,24 @@ class ClientTest {
         Assert.assertTrue(authUri.getQueryParameter("redirect_uri")?.startsWith("http://127.0.0.1:") == true)
         Assert.assertTrue(authUri.getQueryParameter("code_challenge_method") == "S256")
         Assert.assertFalse(authUri.queryParameterNames.any { it in listOf("code_verifier", "access_token", "refresh_token", "code") })
+        // Both actions must be visible immediately, away from the lower clipboard overlay.
+        val screen = ui.activity.resources.displayMetrics
+        for (label in listOf("重新复制链接", "取消登录")) {
+            val node = ui.onNodeWithText(label).assertIsDisplayed().assertIsEnabled().fetchSemanticsNode()
+            if (screen.heightPixels > screen.widthPixels) {
+                Assert.assertTrue(label, node.boundsInWindow.bottom < screen.heightPixels * .70f)
+            }
+        }
         ui.runOnIdle { clipboard.clearPrimaryClip() }
-        ui.onNodeWithText("重新复制链接").performScrollTo().performClick()
+        ui.onNodeWithText("重新复制链接").performClick()
+        ui.onNodeWithText("已重新复制同一链接（第 2 次）。").assertIsDisplayed()
         ui.runOnIdle {
             Assert.assertTrue(copied == clipboard.primaryClip?.getItemAt(0)?.text?.toString())
             clipboard.clearPrimaryClip()
         }
-        ui.onNodeWithText("取消登录").performScrollTo().performClick()
+        ui.onNodeWithText("取消登录").assertIsDisplayed().performClick()
         ui.waitUntil(15000) { client.busy.isEmpty() && client.error == "已取消登录" }
-        ui.runOnIdle { Assert.assertFalse(client.canCopyLoginLink || client.loginLinkCopied) }
+        ui.runOnIdle { Assert.assertFalse(client.canCopyLoginLink || client.loginCopies != 0) }
         ui.onNodeWithText("知道了").performClick()
         ui.onNodeWithText("取消").performScrollTo().performClick()
         ui.runOnIdle { Assert.assertTrue(client.current!!.getBoolean("local")) }

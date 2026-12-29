@@ -179,13 +179,14 @@ class Client(app: Application) : AndroidViewModel(app) {
     }
     private var loginLink by mutableStateOf("")
     val canCopyLoginLink get() = loginLink.isNotEmpty() && busy == "loginGPT"
-    var loginLinkCopied by mutableStateOf(false)
+    var loginCopies by mutableIntStateOf(0)
         private set
     @Volatile private var loginCancelled = false
 
     fun copyLoginLink() {
-        if (canCopyLoginLink)
-            loginLinkCopied = copyText(getApplication<Application>(), loginLink, "授权链接", sensitive = true)
+        if (canCopyLoginLink && copyText(getApplication<Application>(), loginLink, "授权链接", sensitive = true)) {
+            loginCopies++
+        }
     }
 
     private fun browse(url: String) {
@@ -304,7 +305,7 @@ class Client(app: Application) : AndroidViewModel(app) {
         if (busy == "loginGPT") {
             loginCancelled = true
             loginLink = ""
-            loginLinkCopied = false
+            loginCopies = 0
         }
         bridge.cancel()
     }
@@ -474,7 +475,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                 if (op == "loginGPT") {
                     bridge.openBrowser = null
                     loginLink = ""
-                    loginLinkCopied = false
+                    loginCopies = 0
                 }
                 partial = ""
                 busy = ""
@@ -768,9 +769,18 @@ class MainActivity : ComponentActivity() {
         }
     }
     if (vm.panel.isNotEmpty()) {
-        ModalBottomSheet(onDismissRequest={if(idle) vm.panel=""}, sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
+        val waitingForLogin = vm.panel == "chatgpt" && vm.busy == "loginGPT"
+        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden || vm.busy != "loginGPT" })
+        ModalBottomSheet(onDismissRequest = { if (idle) vm.panel = "" }, sheetState = sheet,
+            sheetGesturesEnabled = !waitingForLogin) {
             val panelScroll = key(vm.panel, vm.messageIndex, vm.usage) { rememberScrollState() }
-            Column(Modifier.fillMaxWidth().verticalScroll(panelScroll).padding(horizontal=20.dp).imePadding(),
+            // Keep login actions above the system clipboard overlay. The editor may have
+            // scrolled to its last field, so give the pending request its own scroll position.
+            val panelModifier = Modifier.fillMaxWidth()
+            val content = if (waitingForLogin) panelModifier.fillMaxHeight(.75f).verticalScroll(rememberScrollState())
+                else panelModifier.verticalScroll(panelScroll)
+            Column(content.padding(horizontal=20.dp).imePadding(),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 when(vm.panel) {
                     "share" -> IncomingText(vm, idle)

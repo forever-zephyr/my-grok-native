@@ -139,6 +139,29 @@ jobs:
           name: MyGrok-android-arm64-preview
           path: package/
           if-no-files-found: error
+      - if: matrix.abi == 'arm64-v8a' && github.event_name != 'pull_request'
+        name: Build isolated device preview for side-by-side UI checks
+        run: |
+          set -euo pipefail
+          gradle -p android -Pabi=arm64-v8a -Ppreview -PdevicePreview :app:assembleRelease :app:runtimeInventory
+          mkdir device
+          cp android/app/build/outputs/apk/release/*.apk device/MyGrok-device.apk
+          tools="$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)")"
+          "$tools/apksigner" verify device/MyGrok-device.apk
+          "$tools/aapt" dump badging device/MyGrok-device.apk > "$RUNNER_TEMP/device-badging"
+          grep -F "package: name='dev.mygrok.nativeapp.preview' " "$RUNNER_TEMP/device-badging"
+          grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/device-badging"
+          cp LICENSE README.md device/
+          python tools/sbom.py device/MyGrok-device.apk
+          cd device
+          sha256sum MyGrok-device.apk > MyGrok-device.apk.sha256
+      - if: matrix.abi == 'arm64-v8a' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: MyGrok-android-arm64-device
+          path: device/
+          if-no-files-found: error
+          retention-days: 7
       - if: matrix.abi == 'x86_64'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

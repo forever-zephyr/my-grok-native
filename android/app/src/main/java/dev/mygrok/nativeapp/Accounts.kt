@@ -9,6 +9,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -193,7 +197,9 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
     var clear by remember(p) { mutableStateOf(false) }
     var warn by remember { mutableStateOf(false) }
     var copyOnly by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
     fun login() {
+        focus.clearFocus()
         val cmd = command("loginGPT", p?.getString("id").orEmpty()).put("name", name)
             .put("proxy", proxy).put("auth", auth).put("clearAuth", clear).put("consent", true)
         if (p != null) cmd.put("returnOwner", vm.owner).put("chat", vm.chat)
@@ -203,24 +209,12 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
         copyOnly = copy
         if (p == null && vm.hasPendingExtras) warn = true else login()
     }
-    Text("ChatGPT", style = MaterialTheme.typography.headlineSmall)
-    Text("可打开默认浏览器，或复制链接到本机其他浏览器授权。发送文字会使用所选 ChatGPT 套餐额度，可能消耗点数。对话保存在本机，不同步官网历史。")
     if (vm.busy == "loginGPT") {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
-        Text(when {
-            vm.loginLinkCopied -> "已复制授权链接，请粘贴到本机浏览器。"
-            vm.canCopyLoginLink -> "正在等待浏览器授权，完成后请返回。"
-            else -> "正在准备登录…"
-        })
-        Text("请保留本页，五分钟内完成授权。请勿将链接发给他人。", style = MaterialTheme.typography.bodySmall)
-        Row {
-            OutlinedButton(vm::copyLoginLink, enabled = vm.canCopyLoginLink) {
-                Text(if (vm.loginLinkCopied) "重新复制链接" else "复制授权链接")
-            }
-            TextButton(vm::cancel) { Text("取消登录") }
-        }
+        LoginWait(vm, name)
         return
     }
+    Text("ChatGPT", style = MaterialTheme.typography.headlineSmall)
+    Text("可打开默认浏览器，或复制链接到本机其他浏览器授权。发送文字会使用所选 ChatGPT 套餐额度，可能消耗点数。对话保存在本机，不同步官网历史。")
     OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
         label = { Text("显示名称") })
     OutlinedTextField(proxy, { if (it != proxy) { proxy = it; auth = ""; clear = false } }, Modifier.fillMaxWidth(), singleLine = true,
@@ -242,4 +236,28 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
         TextButton({ vm.panel = "" }, enabled = idle) { Text("取消") }
     }
     if (warn) SwitchWarning(name, { warn = false }) { warn = false; login() }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun LoginWait(vm: Client, name: String) {
+    val copies = vm.loginCopies
+    val ready = vm.canCopyLoginLink
+    Text("等待 ChatGPT 授权", style = MaterialTheme.typography.headlineSmall)
+    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+        TextButton(vm::cancel) { Text("取消登录") }
+        FilledTonalButton(vm::copyLoginLink, enabled = ready) {
+            Text(if (copies > 0) "重新复制链接" else "复制授权链接")
+        }
+    }
+    LinearProgressIndicator(Modifier.fillMaxWidth())
+    Text(when {
+        !ready -> "正在准备登录…"
+        copies == 0 -> "请在浏览器完成授权。也可以复制链接，换用本机的其他浏览器。"
+        copies == 1 -> "已复制授权链接，请粘贴到本机浏览器。"
+        else -> "已重新复制同一链接（第 ${copies} 次）。"
+    }, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    Text("请在五分钟内完成授权，再返回这里。重新复制不会延长有效期，请勿转发链接。",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

@@ -16,6 +16,7 @@ android {
     ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "dev.mygrok.nativeapp"
+        manifestPlaceholders["appLabel"] = "My Grok Native"
         minSdk = 26
         targetSdk = 36
         val release = rootProject.file("../VERSION").readText().trim()
@@ -44,6 +45,10 @@ android {
         release {
             if (providers.gradleProperty("preview").isPresent) {
                 signingConfig = signingConfigs.getByName("debug")
+                if (providers.gradleProperty("devicePreview").isPresent) {
+                    applicationIdSuffix = ".preview"
+                    manifestPlaceholders["appLabel"] = "My Grok 预览"
+                }
             }
             isMinifyEnabled = true
             isShrinkResources = true
