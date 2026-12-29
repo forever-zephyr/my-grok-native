@@ -214,6 +214,33 @@ int main(){
     portableRequests=false;
     CHECK(!portableModels.contains("error") && portableModels.at("models")==Json::array({"z","a"}));
     std::remove(portablePath);
+
+    // --- Multi-account credential bundle (ChatGPT) --------------------------
+    const char* bundlePath="chatgpt_bundle.db";
+    std::remove(bundlePath);
+    auto bundleCredential=execute({{"op","export"},{"credentials",true},
+                                   {"password","chatgpt-transfer-password"}});
+    CHECK(!bundleCredential.contains("error") && bundleCredential.at("backup").at("format")=="my-grok-encrypted");
+    CHECK(bundleCredential.dump().find("renewed")==Text::npos && bundleCredential.dump().find("rotated")==Text::npos);
+    portableRequests=true;
+    auto bundleImported=run(bundlePath,
+        "LOCKED\nchatgpt-transfer-password\n"+bundleCredential.at("backup").dump(),
+        portableVault,[](const Text&){},cancel,mock);
+    CHECK(!bundleImported.contains("error"));
+    CHECK(bundleImported.at("summary").get<Text>().find("新增 1 个账号")!=Text::npos);
+    CHECK(bundleImported.at("accounts").size()==1 && bundleImported.at("accounts")[0].at("signedIn")==true);
+    auto bundleModels=run(bundlePath,
+        Json{{"op","models"},{"owner",bundleImported.at("owner")}}.dump(),
+        portableVault,[](const Text&){},cancel,mock);
+    CHECK(!bundleModels.contains("error") && bundleModels.at("models")==Json::array({"z","a"}));
+    // Re-import overwrites the same ChatGPT account by subject instead of adding one.
+    auto bundleAgain=run(bundlePath,
+        "LOCKED\nchatgpt-transfer-password\n"+bundleCredential.at("backup").dump(),
+        portableVault,[](const Text&){},cancel,mock);
+    CHECK(!bundleAgain.contains("error") && bundleAgain.at("accounts").size()==1);
+    CHECK(bundleAgain.at("summary").get<Text>().find("更新 1 个账号")!=Text::npos);
+    portableRequests=false;
+    std::remove(bundlePath);
     mode="incomplete";CHECK(execute(send).contains("error"));
     int before=calls;
     send["tools"]=Json::array({"web_search"});

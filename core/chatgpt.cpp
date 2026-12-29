@@ -276,36 +276,29 @@ void logoutGPT(Db& d,const Text& owner,const Vault& vault,const Transport& send,
     }catch(...){warning="本机已退出，未确认远程撤销。请在 ChatGPT 设置中断开此应用。";}
     clearSession(d,owner);
 }
-Json exportChatGPTCredential(Db& d,const Text& owner,const Vault& vault){
-    require(!owner.empty() && chatGPT(d,owner),"仅支持导出 ChatGPT 登录凭据");
-    Query profile(d,"SELECT name FROM profiles WHERE id=?",{owner});
-    require(profile.next(),"账号不存在");
+namespace {
+// Extract the portable pieces of a signed-in ChatGPT account. Proxy material is
+// local-only and must never leave this device.
+Json portableGPT(Db& d,const Text& owner,const Vault& vault,Text& client,Text& sub){
     auto binding=readSecret(d,owner,vault,true);
     auto current=readSecret(d,owner,vault,false);
     require(!binding.empty() && !current.empty() && granted(current),"请先完成 ChatGPT 套餐授权");
-    auto client=field(binding,"client",256),sub=field(binding,"sub",512);
+    client=field(binding,"client",256);sub=field(binding,"sub",512);
     auto access=field(current,"access",32768),refresh=field(current,"refresh",32768);
     require(access.find_first_not_of(Text(alphabet)+"-._~+/=")==Text::npos &&
             refresh.find_first_not_of(Text(alphabet)+"-._~+/=")==Text::npos &&
             current.at("expires").is_number_integer() && current.at("expires").get<int64_t>()>0,
             "ChatGPT 登录凭据无效，请重新登录");
-    // Proxy credentials are local-only and must never leave this device.
     Json portableBinding={{"client",client},{"sub",sub},{"welcomed",binding.value("welcomed",false)}};
     Json portableSession={{"access",access},{"refresh",refresh},{"expires",current.at("expires")},
                           {"scope",field(current,"scope",1024,true)}};
-    return {{"format","my-grok-native-session"},{"version",1},{"name",profile.get(0)},
-            {"binding",std::move(portableBinding)},{"session",std::move(portableSession)}};
+    return {{"binding",std::move(portableBinding)},{"session",std::move(portableSession)}};
 }
-Text importChatGPTCredential(Db& d,const Json& transfer,const Vault& vault){
-    require(transfer.is_object() && transfer.size()==5 &&
-            transfer.value("format","")=="my-grok-native-session" && transfer.value("version",0)==1,
-            "无法识别 ChatGPT 登录凭据文件");
-    Profile profile(Json{{"name",field(transfer,"name",96)},{"model","choose-model"},{"proxy",""}});
-    const auto& exportedBinding=transfer.at("binding");
-    const auto& exportedSession=transfer.at("session");
+void validateGPT(const Json& exportedBinding,const Json& exportedSession,Text& client,Text& sub,
+                 Json& binding,Json& current){
     require(exportedBinding.is_object() && exportedBinding.size()==3 &&
             exportedSession.is_object() && exportedSession.size()==4,"登录凭据格式无效");
-    auto client=field(exportedBinding,"client",256),sub=field(exportedBinding,"sub",512);
+    client=field(exportedBinding,"client",256);sub=field(exportedBinding,"sub",512);
     require(client!=dynamic && client.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos,
             "ChatGPT 注册信息无效");
     auto access=field(exportedSession,"access",32768),refresh=field(exportedSession,"refresh",32768);
@@ -316,26 +309,81 @@ Text importChatGPTCredential(Db& d,const Json& transfer,const Vault& vault){
     auto expires=exportedSession.at("expires").get<int64_t>();
     require(expires>0,"ChatGPT 登录有效期无效");
     auto scope=field(exportedSession,"scope",1024,true);
-    Json current={{"access",access},{"refresh",refresh},{"expires",expires},{"scope",scope},
-                  {"auth",""},{"proxy",""}};
+    current={{"access",access},{"refresh",refresh},{"expires",expires},{"scope",scope},
+             {"auth",""},{"proxy",""}};
     require(granted(current),"凭据没有 ChatGPT 套餐权限");
-
-    auto original=profile.name;
-    int suffix=1;
-    while(Query(d,"SELECT 1 FROM profiles WHERE name=?",{profile.name}).next()){
-        auto tail=" ("+std::to_string(++suffix)+")";
-        while(original.size()+tail.size()>96){
-            do {original.pop_back();} while(!original.empty() && (static_cast<unsigned char>(original.back())&0xc0)==0x80);
-            if(!original.empty() && static_cast<unsigned char>(original.back())>=0xc0) original.pop_back();
+    binding={{"client",client},{"sub",sub},{"welcomed",exportedBinding.at("welcomed").get<bool>()}};
+}
+Text importGPTAccount(Db& d,const Text& name,const Json& binding,const Json& session,const Vault& vault,
+                      bool match,bool& created){
+    require(binding.is_object() && session.is_object(),"登录凭据格式无效");
+    auto client=binding.at("client").get<Text>(),sub=binding.at("sub").get<Text>();
+    Text owner;
+    Query existing(d,match?"SELECT owner,binding FROM chatgpt_profiles WHERE binding IS NOT NULL":
+                           "SELECT owner,binding FROM chatgpt_profiles WHERE 0");
+    while(existing.next()){
+        auto saved=vault(false,existing.get(0)+"/binding",existing.get(1));
+        auto previous=parse(saved);
+        if(previous.value("sub","")==sub && previous.value("client","")==client){
+            owner=existing.get(0);break;
         }
-        profile.name=original+tail;
     }
-    auto owner=Query(d,"INSERT INTO profiles(name,model,proxy) VALUES(?,?,?) RETURNING id",
-                     {profile.name,profile.model,profile.proxy}).one();
+    if(!owner.empty()){
+        storeSecret(d,owner,vault,binding,true);
+        storeSecret(d,owner,vault,session,false);
+        created=false;
+        return owner;
+    }
+    Profile profile(Json{{"name",name},{"model","choose-model"},{"proxy",""}});
+    owner=Query(d,"INSERT INTO profiles(name,model,proxy) VALUES(?,?,?) RETURNING id",
+                {uniqueAccountName(d,profile.name),profile.model,profile.proxy}).one();
     Query(d,"INSERT INTO chatgpt_profiles(owner) VALUES(?)",{owner}).next();
-    Json binding={{"client",client},{"sub",sub},{"welcomed",exportedBinding.at("welcomed").get<bool>()}};
     storeSecret(d,owner,vault,binding,true);
-    storeSecret(d,owner,vault,current,false);
+    storeSecret(d,owner,vault,session,false);
+    created=true;
     return owner;
+}
+}
+Json exportChatGPTCredential(Db& d,const Text& owner,const Vault& vault){
+    require(!owner.empty() && chatGPT(d,owner),"仅支持导出 ChatGPT 登录凭据");
+    Query profile(d,"SELECT name FROM profiles WHERE id=?",{owner});
+    require(profile.next(),"账号不存在");
+    Text client,sub;
+    auto portable=portableGPT(d,owner,vault,client,sub);
+    return {{"format","my-grok-native-session"},{"version",1},{"name",profile.get(0)},
+            {"binding",std::move(portable.at("binding"))},{"session",std::move(portable.at("session"))}};
+}
+Json bundleGPTItem(Db& d,const Text& owner,const Vault& vault){
+    require(!owner.empty() && chatGPT(d,owner),"仅支持导出 ChatGPT 登录凭据");
+    Query profile(d,"SELECT name FROM profiles WHERE id=?",{owner});
+    require(profile.next(),"账号不存在");
+    Text client,sub;
+    auto portable=portableGPT(d,owner,vault,client,sub);
+    return {{"type","chatgpt"},{"name",profile.get(0)},
+            {"identity",digestHex("chatgpt:"+sub)},{"binding",std::move(portable.at("binding"))},
+            {"session",std::move(portable.at("session"))}};
+}
+Text importChatGPTCredential(Db& d,const Json& transfer,const Vault& vault){
+    require(transfer.is_object() && transfer.size()==5 &&
+            transfer.value("format","")=="my-grok-native-session" && transfer.value("version",0)==1,
+            "无法识别 ChatGPT 登录凭据文件");
+    Profile profile(Json{{"name",field(transfer,"name",96)},{"model","choose-model"},{"proxy",""}});
+    const auto& exportedBinding=transfer.at("binding");
+    const auto& exportedSession=transfer.at("session");
+    Text client,sub;Json binding,current;
+    validateGPT(exportedBinding,exportedSession,client,sub,binding,current);
+    bool created=false;
+    return importGPTAccount(d,profile.name,binding,current,vault,false,created);
+}
+Text importBundleGPTItem(Db& d,const Json& item,const Vault& vault,bool& created){
+    require(item.is_object() && item.size()==5 && item.value("type","")=="chatgpt",
+            "ChatGPT 凭据项无效");
+    Profile profile(Json{{"name",field(item,"name",96)},{"model","choose-model"},{"proxy",""}});
+    const auto& exportedBinding=item.at("binding");
+    const auto& exportedSession=item.at("session");
+    Text client,sub;Json binding,current;
+    validateGPT(exportedBinding,exportedSession,client,sub,binding,current);
+    require(field(item,"identity",64)==digestHex("chatgpt:"+sub),"ChatGPT 凭据指纹不匹配");
+    return importGPTAccount(d,profile.name,binding,current,vault,true,created);
 }
 }

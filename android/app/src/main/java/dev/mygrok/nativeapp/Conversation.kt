@@ -140,6 +140,7 @@ import org.json.JSONObject
     config: Boolean,
     credential: Boolean = false,
     grokApiCredential: Boolean = false,
+    allCredentials: Boolean = false,
     dismiss: () -> Unit,
     proceed: (String,Boolean) -> Unit,
 ) {
@@ -157,6 +158,7 @@ import org.json.JSONObject
         title = {
             Text(when {
                 importing -> "导入备份、配置或登录凭据"
+                allCredentials -> "加密导出全部登录凭据"
                 credential && grokApiCredential -> "加密导出 Grok API Key"
                 credential -> "加密导出 ChatGPT 登录凭据"
                 config -> "仅导出配置"
@@ -165,7 +167,8 @@ import org.json.JSONObject
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (importing) "配置按 ID 更新同一账号，完整备份追加账号。加密登录凭据会按类型新建 ChatGPT 或 Grok API 账号。加密文件请输入密码，普通文件留空。"
+                Text(if (importing) "配置按 ID 更新同一账号，完整备份追加账号。加密登录凭据包会按账号身份更新或新建 ChatGPT/Grok API 账号。加密文件请输入密码，普通文件留空。"
+                     else if (allCredentials) "导出全部可认证账号（Grok API Key 和 ChatGPT 会话），不含对话和代理认证。导入时同账号覆盖、新账号新增。必须设置 12 至 256 个 UTF-8 字节密码。"
                      else if (credential && grokApiCredential) "仅导出此 Grok API 账号的 API Key、名称和模型，不含代理地址或代理认证。必须设置 12 至 256 个 UTF-8 字节密码，并在另一设备导入时输入相同密码。"
                      else if (credential) "仅导出此 ChatGPT 账号的登录凭据，不含对话或代理认证。必须设置 12 至 256 个 UTF-8 字节密码，并在另一设备导入时输入相同密码。"
                      else if (config) "包含提示词和代理地址，不含对话与凭据。留空会导出明文。"

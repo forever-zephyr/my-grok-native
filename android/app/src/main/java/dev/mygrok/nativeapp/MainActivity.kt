@@ -280,6 +280,7 @@ class Client(app: Application) : AndroidViewModel(app) {
         "account" -> command("export",owner)
         "credentialChatGPT" -> command("export",owner).put("credential","chatgpt")
         "credentialGrok" -> command("export",owner).put("credential","grok_api")
+        "credentials" -> command("export").put("credentials",true)
         "chat" -> command("export",owner,chat)
         else -> command("export")
     }
@@ -438,9 +439,10 @@ class Client(app: Application) : AndroidViewModel(app) {
                     op == "transcript" -> { panel = ""; error = "已保存 Markdown 明文对话" }
                     op == "export" -> {
                         panel = ""
-                        error = when (cmd.optString("credential")) {
-                            "chatgpt" -> "ChatGPT 登录凭据已加密导出"
-                            "grok_api" -> "Grok API Key 已加密导出"
+                        error = when {
+                            cmd.optBoolean("credentials") -> "全部登录凭据已加密导出"
+                            cmd.optString("credential") == "chatgpt" -> "ChatGPT 登录凭据已加密导出"
+                            cmd.optString("credential") == "grok_api" -> "Grok API Key 已加密导出"
                             else -> "已导出备份，文件不含 API Key"
                         }
                     }
@@ -578,8 +580,9 @@ class MainActivity : ComponentActivity() {
         BackupPassword(
             importing = importing,
             config = vm.exportScope == "config",
-            credential = vm.exportScope.startsWith("credential"),
+            credential = vm.exportScope.startsWith("credential") || vm.exportScope == "credentials",
             grokApiCredential = vm.exportScope == "credentialGrok",
+            allCredentials = vm.exportScope == "credentials",
             dismiss = { vm.exportScope = "" },
         ) { password, originals ->
             vm.pendingFile = (if (importing) command("import") else vm.exportCommand()).put("password",password)
@@ -587,7 +590,7 @@ class MainActivity : ComponentActivity() {
             val scope = vm.exportScope
             vm.exportScope = ""
             if (importing) restore.launch(arrayOf("application/json","application/zip","application/x-zip-compressed","application/octet-stream"))
-            else export.launch(if (scope.startsWith("credential")) "my-grok-signin.mglogin" else "my-grok-$scope.json")
+            else export.launch(if (scope.startsWith("credential") || scope == "credentials") "my-grok-signin.mglogin" else "my-grok-$scope.json")
         }
     }
     vm.preview?.let { key(it) { PictureDialog(vm, it) } }
@@ -863,13 +866,16 @@ class MainActivity : ComponentActivity() {
                         if (active != null && !gpt && !web && !local && active.optBoolean("ready")) FilledTonalButton(
                             { vm.exportScope = "credentialGrok" }, enabled = idle,
                         ) { Text("加密导出 Grok API Key") }
+                        FilledTonalButton({ vm.exportScope = "credentials" }, enabled = idle) {
+                            Text("加密导出全部登录凭据")
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton({ vm.panel = "dav" }, enabled = idle) { Text("WebDAV 同步") }
                             TextButton({ vm.exportScope = "config" }, enabled = idle && active != null) { Text("仅导出配置") }
                         }
                         AccountList(vm, idle)
                         Text("支持 Native JSON 和旧版 My Grok ZIP。保留问答版本，可选恢复旧附件。",style=MaterialTheme.typography.bodySmall)
-                        Text("完整备份含对话，导入会追加账号。配置文件仅按 ID 合并账号设置。两者均排除密钥，可加密。ChatGPT 登录凭据和 Grok API Key 可单独加密转移。",style=MaterialTheme.typography.bodySmall)
+                        Text("完整备份含对话，导入会追加账号。配置文件仅按 ID 合并账号设置。两者均排除密钥，可加密。全部登录凭据导出会打包所有可认证账号（Grok API Key 与 ChatGPT 会话），导入时同账号覆盖、新账号新增。",style=MaterialTheme.typography.bodySmall)
                         Row {
                             TextButton({vm.exportScope="import"},enabled=idle){Text("导入备份")}
                             TextButton({vm.exportScope="account"},enabled=idle && active!=null){Text("导出此账号")}

@@ -9,6 +9,48 @@
 
 namespace native {
 namespace detail {
+// Export every account that carries sign-in material (Grok API keys and
+// ChatGPT sessions). Web and local accounts have no portable credential and are
+// skipped; accounts without a saved key or completed grant are also skipped so
+// a partial setup never aborts the whole bundle.
+Json exportCredentialBundle(Db& d,const Vault& vault){
+    Json items=Json::array();
+    Query profiles(d,"SELECT id,name,secret IS NOT NULL,EXISTS(SELECT 1 FROM chatgpt_profiles WHERE owner=profiles.id),"
+                     "EXISTS(SELECT 1 FROM web_profiles WHERE owner=profiles.id),"
+                     "EXISTS(SELECT 1 FROM local_profiles WHERE owner=profiles.id) FROM profiles ORDER BY rowid");
+    while(profiles.next()){
+        auto id=profiles.get(0);
+        if(profiles.get(4)=="1" || profiles.get(5)=="1") continue;
+        if(profiles.get(3)=="1"){
+            try{ items.push_back(bundleGPTItem(d,id,vault)); }catch(...){}
+        }else if(profiles.get(2)=="1"){
+            try{ items.push_back(bundleApiItem(d,id,vault)); }catch(...){}
+        }
+    }
+    require(!items.empty(),"没有可导出的登录凭据");
+    return {{"format","my-grok-native-credentials"},{"version",1},{"accounts",std::move(items)}};
+}
+Json importCredentialBundle(Db& d,const Json& file,const Vault& vault){
+    require(file.is_object() && file.size()==3 &&
+            file.value("format","")=="my-grok-native-credentials" && file.value("version",0)==1,
+            "无法识别登录凭据包");
+    const auto& items=file.at("accounts");
+    require(items.is_array() && !items.empty() && items.size()<=256,"登录凭据包中没有账号");
+    int created=0,updated=0;
+    Text first;
+    for(const auto& item:items){
+        require(item.is_object() && item.contains("type"),"登录凭据项无效");
+        auto type=item.at("type").get<Text>();
+        bool fresh=false;
+        Text owner;
+        if(type=="chatgpt") owner=importBundleGPTItem(d,item,vault,fresh);
+        else if(type=="api") owner=importBundleApiItem(d,item,vault,fresh);
+        else throw Error{"无法识别登录凭据类型"};
+        fresh?++created:++updated;
+        if(first.empty()) first=owner;
+    }
+    return {{"owner",first},{"created",created},{"updated",updated}};
+}
 Text addProfile(Db& d, const Profile& p) {
     return Query(d,"INSERT INTO profiles(name,model,proxy) VALUES(?,?,?) RETURNING id",{p.name,p.model,p.proxy}).one();
 }
@@ -267,7 +309,8 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 if(!legacy) stats.originals=false;
             }
             const auto format=file.value("format","");
-            if(format=="my-grok-native-session" || format=="my-grok-native-api-key") {
+            if(format=="my-grok-native-session" || format=="my-grok-native-api-key" ||
+               format=="my-grok-native-credentials") {
                 require(encrypted && !password.empty(),"登录凭据文件必须使用密码加密");
                 j={{"op","importCredential"},{"credential",std::move(file)}};
             }else j={{"op","import"},{"backup",std::move(file)}};
@@ -288,6 +331,17 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             }else if(format=="my-grok-native-api-key") {
                 imported=importApiCredential(d,credential,vault);
                 summary="Grok API Key 已导入。请检查代理设置后再使用。";
+            }else if(format=="my-grok-native-credentials") {
+                auto result=importCredentialBundle(d,credential,vault);
+                imported=result.at("owner").get<Text>();
+                auto created=result.at("created").get<int>(),updated=result.at("updated").get<int>();
+                summary="登录凭据包已导入：新增 "+std::to_string(created)+" 个账号，更新 "+
+                        std::to_string(updated)+" 个账号。请检查代理设置并按需刷新模型。";
+                selectAccount(d,imported);
+                auto snapshotResult=snapshot(d,imported,"",0);
+                snapshotResult["summary"]=summary;
+                d.exec("COMMIT");
+                return snapshotResult;
             }else throw Error{"无法识别登录凭据类型"};
             selectAccount(d,imported);
             auto result=snapshot(d,imported,"",0);
@@ -384,14 +438,19 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             bool config=j.value("config",false);
             require(!config || (!originals && chat.empty()));
             auto credential=j.value("credential",Text{});
+            bool credentials=j.value("credentials",false);
             require(credential.empty() || credential=="chatgpt" || credential=="grok_api",
                     "登录凭据类型无效");
+            require(!credentials || (credential.empty() && !config && owner.empty() && chat.empty() && !originals),
+                    "全部凭据导出不能指定单个账号或类型");
             require(credential.empty() || (!config && !owner.empty() && chat.empty() && !password.empty()),
                     "登录凭据导出需要选择 ChatGPT 账号并设置密码");
-            auto file=credential=="chatgpt"?exportChatGPTCredential(d,owner,vault):
+            require(!credentials || !password.empty(),"登录凭据导出必须设置密码");
+            auto file=credentials?exportCredentialBundle(d,vault):
+                     credential=="chatgpt"?exportChatGPTCredential(d,owner,vault):
                      credential=="grok_api"?exportApiCredential(d,owner,vault):
                      config?configuration(d,owner):backup(d,owner,chat,originals);
-            if(credential.empty()) require(!file.at("accounts").empty(),"没有可导出的账号");
+            if(credential.empty() && !credentials) require(!file.at("accounts").empty(),"没有可导出的账号");
             d.exec("COMMIT");
             if(!password.empty()) file=encryptBackup(file,password);
             return {{"backup",std::move(file)}};

@@ -98,7 +98,8 @@ void help(){
   show 对话ID [轮次ID]  查看最新一页或指定轮次之前的记录
   export 路径           新建 JSON 备份（默认明文，设置 MYGROK_BACKUP_PASSWORD 加密）
   config 路径           仅导出配置，密码规则与 export 相同
-  import 路径           导入配置或完整备份，加密文件使用同一密码
+  credentials 路径      加密导出全部账号的认证信息（Grok API Key 和 ChatGPT 会话），需 MYGROK_BACKUP_PASSWORD
+  import 路径           导入配置、完整备份或登录凭据包，加密文件使用同一密码
   dav 操作              check 测试、sync 合并、push 本机优先、pull 远端优先、
                         both 保留冲突双方、undo 恢复上次配置
   dav history --confirm 加密同步当前账号全部文字问答，不含附件和凭据
@@ -201,6 +202,9 @@ int execute(int argc,char** argv){
     }else if(cmd=="export" || cmd=="config"){
         j["config"]=cmd=="config";
         out=next();j["op"]="export";j["password"]=env("MYGROK_BACKUP_PASSWORD");
+    }else if(cmd=="credentials"){
+        j["credentials"]=true;
+        out=next();j["op"]="export";j["password"]=env("MYGROK_BACKUP_PASSWORD");
     }else if(cmd=="login"){
         j["name"]=next();
         require(next()=="--consent","请用 --consent 确认使用 ChatGPT 套餐额度");
@@ -273,7 +277,7 @@ int execute(int argc,char** argv){
     }else throw Error{"未知命令，请查看 -h"};
     require(pos==argc,"多余参数，请查看 -h");
     auto result=call(raw.empty()?j.dump():raw);
-    if(cmd=="export" || cmd=="config") createFile(out,result.at("backup").dump());
+    if(cmd=="export" || cmd=="config" || cmd=="credentials") createFile(out,result.at("backup").dump());
     else if(cmd=="dav") std::cout<<result.at("summary").get<Text>()<<'\n';
     else if(cmd=="ask"){std::cout<<'\n';logLine("INFO","对话 ID "+result.at("chat").get<Text>());}
     else if(cmd=="accounts"){

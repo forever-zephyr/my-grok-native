@@ -108,4 +108,13 @@ with tempfile.TemporaryDirectory() as work:
     run('proxy', 'http://localhost:8888', '--confirm', spare)
     assert next(p for p in json.loads(run().stdout) if p['id'] == spare)['route'] == 'HTTP'
     run('proxy', 'direct', '--confirm', spare)
+    run('api', 'Keyed', 'grok-4.7')
+    bundle = Path(work, 'credentials.mglogin')
+    run('credentials', bundle)
+    assert 'example-api-fixture' not in bundle.read_text()
+    imported_db = Path(work, 'credentials-copy.db')
+    run('--db', imported_db, 'import', bundle)
+    assert len(json.loads(run('--db', imported_db, 'accounts').stdout)) == 1
+    run('--db', imported_db, 'import', bundle)
+    assert len(json.loads(run('--db', imported_db, 'accounts').stdout)) == 1
     print('Packaged CLI: version, logs, vault, chat, history, encrypted restore passed')

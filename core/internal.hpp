@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <memory>
 #include <set>
+#include <mbedtls/sha256.h>
 
 namespace native {
 namespace detail {
@@ -55,6 +56,32 @@ struct Profile {
         require(model.find_first_not_of(Text(alphabet)+"-_.:") == Text::npos, "请填写有效的模型 ID");
     }
 };
+inline Text digestHex(const Text& value) {
+    unsigned char bytes[32];
+    require(mbedtls_sha256(reinterpret_cast<const unsigned char*>(value.data()),value.size(),bytes,0)==0,
+            "无法计算凭据指纹");
+    Text hash;
+    hash.reserve(64);
+    for(auto byte:bytes){
+        hash+="0123456789abcdef"[byte>>4];
+        hash+="0123456789abcdef"[byte&15];
+    }
+    return hash;
+}
+inline Text uniqueAccountName(Db& d,const Text& wanted) {
+    Text name=wanted;
+    int suffix=1;
+    while(Query(d,"SELECT 1 FROM profiles WHERE name=?",{name}).next()){
+        auto tail=" ("+std::to_string(++suffix)+")";
+        while(name.size()+tail.size()>96){
+            do {name.pop_back();} while(!name.empty() &&
+                (static_cast<unsigned char>(name.back())&0xc0)==0x80);
+            if(!name.empty() && static_cast<unsigned char>(name.back())>=0xc0) name.pop_back();
+        }
+        name=wanted+tail;
+    }
+    return name;
+}
 inline void checkKey(const Text& key) {
     require(!key.empty() && key.size() <= 4096 &&
             std::all_of(key.begin(),key.end(),[](unsigned char c){return c>=33 && c<=126;}),

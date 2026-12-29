@@ -43,19 +43,55 @@ inline Text importApiCredential(Db& d,const Json& transfer,const Vault& vault){
                          {"proxy",""}});
     auto key=field(transfer,"apiKey",4096);
     checkKey(key);
-    auto original=profile.name;
-    int suffix=1;
-    while(Query(d,"SELECT 1 FROM profiles WHERE name=?",{profile.name}).next()){
-        auto tail=" ("+std::to_string(++suffix)+")";
-        while(original.size()+tail.size()>96){
-            do {original.pop_back();} while(!original.empty() && (static_cast<unsigned char>(original.back())&0xc0)==0x80);
-            if(!original.empty() && static_cast<unsigned char>(original.back())>=0xc0) original.pop_back();
-        }
-        profile.name=original+tail;
-    }
     auto owner=Query(d,"INSERT INTO profiles(name,model,proxy) VALUES(?,?,?) RETURNING id",
-                     {profile.name,profile.model,profile.proxy}).one();
+                     {uniqueAccountName(d,profile.name),profile.model,profile.proxy}).one();
     storeApiKey(d,owner,key,"","",vault);
+    return owner;
+}
+
+// ---- Multi-account credential bundle -------------------------------------
+// One encrypted file carrying the sign-in material of every exportable account.
+// Identity is matched by ChatGPT subject or Grok API-key fingerprint so imports
+// overwrite the same account instead of duplicating it.
+inline Json bundleApiItem(Db& d,const Text& owner,const Vault& vault){
+    Query profile(d,"SELECT name,model,secret FROM profiles WHERE id=?",{owner});
+    require(profile.next() && !profile.get(2).empty(),"账号不存在");
+    auto saved=vault(false,owner,profile.get(2));
+    auto key=saved.rfind("v1\n",0)==0?field(parse(saved.substr(3)),"key",4096):saved;
+    checkKey(key);
+    return {{"type","api"},{"name",profile.get(0)},{"model",profile.get(1)},
+            {"identity",digestHex("api:"+key)},{"apiKey",std::move(key)}};
+}
+
+inline Text importBundleApiItem(Db& d,const Json& item,const Vault& vault,bool& created){
+    require(item.is_object() && item.size()==5 && item.value("type","")=="api",
+            "Grok API 凭据项无效");
+    auto name=field(item,"name",96),model=field(item,"model",128);
+    auto key=field(item,"apiKey",4096);
+    checkKey(key);
+    auto identity=field(item,"identity",64);
+    require(identity==digestHex("api:"+key),"Grok API 凭据指纹不匹配");
+    Text owner;
+    Query existing(d,"SELECT id,secret FROM profiles WHERE secret IS NOT NULL AND "
+                     "NOT EXISTS(SELECT 1 FROM chatgpt_profiles WHERE owner=profiles.id) AND "
+                     "NOT EXISTS(SELECT 1 FROM web_profiles WHERE owner=profiles.id) AND "
+                     "NOT EXISTS(SELECT 1 FROM local_profiles WHERE owner=profiles.id)");
+    while(existing.next()){
+        auto saved=vault(false,existing.get(0),existing.get(1));
+        auto stored=saved.rfind("v1\n",0)==0?field(parse(saved.substr(3)),"key",4096):saved;
+        if(digestHex("api:"+stored)==identity){owner=existing.get(0);break;}
+    }
+    if(!owner.empty()){
+        storeApiKey(d,owner,key,"","",vault);
+        Query(d,"UPDATE profiles SET model=? WHERE id=?",{model,owner}).next();
+        created=false;
+        return owner;
+    }
+    Profile profile(Json{{"name",name},{"model",model},{"proxy",""}});
+    owner=Query(d,"INSERT INTO profiles(name,model,proxy) VALUES(?,?,?) RETURNING id",
+                {uniqueAccountName(d,profile.name),profile.model,""}).one();
+    storeApiKey(d,owner,key,"","",vault);
+    created=true;
     return owner;
 }
 

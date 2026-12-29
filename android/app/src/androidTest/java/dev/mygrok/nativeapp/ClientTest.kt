@@ -376,6 +376,18 @@ class ClientTest {
         ui.onNodeWithText("包含已恢复的附件原件").performClick()
         ui.onNodeWithText("明文导出").assertIsNotEnabled()
         ui.onNodeWithText("取消").performClick()
+        ui.runOnIdle { client.panel = "accounts" }
+        ui.onNodeWithText("加密导出全部登录凭据").performScrollTo().performClick()
+        ui.onNodeWithText("传输密码").assertIsDisplayed()
+        ui.runOnIdle {
+            Assert.assertTrue(client.exportScope == "credentials")
+            val command = client.exportCommand()
+            Assert.assertTrue(command.optBoolean("credentials"))
+            Assert.assertEquals("", command.optString("owner"))
+        }
+        ui.onNodeWithText("选择文件").assertDoesNotExist()
+        ui.onNodeWithText("取消").performClick()
+        ui.runOnIdle { Assert.assertEquals("", client.exportScope) }
 
         // Record an existing question and answer without launching an external app.
         ui.runOnIdle { client.panel = "accounts" }
