@@ -260,16 +260,41 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             const auto bytes=command.substr(offset);
             bool legacy=bytes.rfind("PK",0)==0;
             auto file=legacy?legacyBackup(bytes,stats):parse(bytes);
-            if(file.value("format","")=="my-grok-encrypted") file=decryptBackup(file,password);
+            bool encrypted=file.value("format","")=="my-grok-encrypted";
+            if(encrypted) file=decryptBackup(file,password);
             else {
                 require(password.empty(),"普通备份无需密码，请清空密码再导入");
                 if(!legacy) stats.originals=false;
             }
-            j={{"op","import"},{"backup",std::move(file)}};
+            const auto format=file.value("format","");
+            if(format=="my-grok-native-session" || format=="my-grok-native-api-key") {
+                require(encrypted && !password.empty(),"登录凭据文件必须使用密码加密");
+                j={{"op","importCredential"},{"credential",std::move(file)}};
+            }else j={{"op","import"},{"backup",std::move(file)}};
         } else j=parse(command);
         Text op=field(j,"op",16), owner=j.value("owner",""), chat=j.value("chat","");
         int page=j.value("page",0);
         require(page>=0 && page<=100000 && owner.size()<=32 && chat.size()<=32);
+        if(op=="importCredential") {
+            require(owner.empty() && chat.empty(),"登录凭据导入目标无效");
+            d.exec("BEGIN IMMEDIATE");
+            const auto& credential=j.at("credential");
+            const auto format=credential.value("format","");
+            Text imported;
+            Text summary;
+            if(format=="my-grok-native-session") {
+                imported=importChatGPTCredential(d,credential,vault);
+                summary="ChatGPT 登录凭据已导入。请刷新并选择此账号可用的模型。";
+            }else if(format=="my-grok-native-api-key") {
+                imported=importApiCredential(d,credential,vault);
+                summary="Grok API Key 已导入。请检查代理设置后再使用。";
+            }else throw Error{"无法识别登录凭据类型"};
+            selectAccount(d,imported);
+            auto result=snapshot(d,imported,"",0);
+            result["summary"]=summary;
+            d.exec("COMMIT");
+            return result;
+        }
         if(op=="globalSearch" || op=="previewAccounts" || op=="previewProxy" || op=="openResult" ||
            op=="labels" || op=="batchProxy" || op=="addAccounts"){
             d.exec((op=="globalSearch" || op=="previewAccounts" || op=="previewProxy")?"BEGIN":"BEGIN IMMEDIATE");
@@ -358,8 +383,15 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             require(!originals || !password.empty(),"包含附件时请设置备份密码");
             bool config=j.value("config",false);
             require(!config || (!originals && chat.empty()));
-            auto file=config?configuration(d,owner):backup(d,owner,chat,originals);
-            require(!file.at("accounts").empty(),"没有可导出的账号");
+            auto credential=j.value("credential",Text{});
+            require(credential.empty() || credential=="chatgpt" || credential=="grok_api",
+                    "登录凭据类型无效");
+            require(credential.empty() || (!config && !owner.empty() && chat.empty() && !password.empty()),
+                    "登录凭据导出需要选择 ChatGPT 账号并设置密码");
+            auto file=credential=="chatgpt"?exportChatGPTCredential(d,owner,vault):
+                     credential=="grok_api"?exportApiCredential(d,owner,vault):
+                     config?configuration(d,owner):backup(d,owner,chat,originals);
+            if(credential.empty()) require(!file.at("accounts").empty(),"没有可导出的账号");
             d.exec("COMMIT");
             if(!password.empty()) file=encryptBackup(file,password);
             return {{"backup",std::move(file)}};

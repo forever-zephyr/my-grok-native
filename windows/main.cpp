@@ -587,17 +587,20 @@ void editor(bool existing){
     set(Status,"测试使用表单中的设置，仅请求模型列表，不发送消息或保存更改。");
     layout();SetFocus(controls[Name]);
 }
-fs::path choose(bool save,bool markdown=false,bool sync=false){
+fs::path choose(bool save,bool markdown=false,bool sync=false,bool credential=false){
     wchar_t buf[32768]=L"my-grok.json";
     if(markdown) lstrcpyW(buf,L"my-grok.md");
+    if(credential) lstrcpyW(buf,L"my-grok-signin.mglogin");
     if(sync) buf[0]=0;
     OPENFILENAMEW dialog{sizeof(dialog)};
-    dialog.hwndOwner=win;dialog.lpstrFilter=markdown?L"Markdown 文件\0*.md\0\0":save?L"JSON 文件\0*.json\0\0":L"备份文件\0*.json;*.zip\0\0";dialog.lpstrFile=buf;
+    dialog.hwndOwner=win;
+    dialog.lpstrFilter=credential?L"加密登录凭据\0*.mglogin\0\0":markdown?L"Markdown 文件\0*.md\0\0":
+                       save?L"JSON 文件\0*.json\0\0":L"备份与登录凭据\0*.json;*.zip;*.mglogin\0\0";
     if(sync){
         dialog.lpstrFilter=L"ChatGPT 导出文件\0*.zip;*.json\0\0";
         dialog.lpstrTitle=L"选择 ChatGPT 导出 ZIP 或 conversations JSON";
     }
-    dialog.nMaxFile=32768;dialog.lpstrDefExt=markdown?L"md":L"json";
+    dialog.nMaxFile=32768;dialog.lpstrDefExt=credential?L"mglogin":markdown?L"md":L"json";
     dialog.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
     return (save?GetSaveFileNameW(&dialog):GetOpenFileNameW(&dialog))?fs::path(buf):fs::path{};
 }
@@ -838,7 +841,11 @@ void finish(){
     }else if(operation=="quote"){
         restoreDraft(completed.at("draft"));
         set(Status,"已将引用追加到草稿，补充内容后再发送");
-    }else if(operation=="export") set(Status,"备份已保存，不含 API Key");
+    }else if(operation=="export"){
+        auto credential=cmd.value("credential",Text{});
+        set(Status,credential=="chatgpt"?"ChatGPT 登录凭据已加密导出":
+                  credential=="grok_api"?"Grok API Key 已加密导出":"备份已保存，不含 API Key");
+    }
     else if(operation=="attachment") set(Status,"附件已另存，请确认来源可信后再打开");
     else if(operation=="transcript") set(Status,"已保存 Markdown 明文对话");
     else{
@@ -849,10 +856,13 @@ void finish(){
             restoreDraft(completed.at("draft"));
         }
         state=std::move(completed);settings=false;set(Key,"");set(Auth,"");msg(ClearAuth,BM_SETCHECK,BST_UNCHECKED);render();
-        set(Status,operation=="import"?"已追加导入。API 账号请核对代理并补填密钥":"Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   普通发送继续最新对话");
-        if(isGPT()) set(Status,current().value("ready",false)?"使用 ChatGPT 套餐 · 仅文字 · Ctrl + U 管理用量":"请编辑账号，登录并授权使用 ChatGPT 套餐");
-        if(isLocal()) set(Status,"本机模型 · 仅文字 · 127.0.0.1:8080 · 请确认端口由可信服务使用");
-        if(isWeb()) set(Status,"官网模式 · Ctrl + Enter 记录回复 · Ctrl + N 新对话 · 仅本机保存");
+        auto importedSummary=from(state,"summary");
+        set(Status,operation=="import" && !importedSummary.empty()?importedSummary:
+                    operation=="import"?"已追加导入。请核对导入的账号与代理设置。":
+                    "Ctrl + Enter 发送   ·   Ctrl + N 新对话   ·   普通发送继续最新对话");
+        if(importedSummary.empty() && isGPT()) set(Status,current().value("ready",false)?"使用 ChatGPT 套餐 · 仅文字 · Ctrl + U 管理用量":"请编辑账号，登录并授权使用 ChatGPT 套餐");
+        if(importedSummary.empty() && isLocal()) set(Status,"本机模型 · 仅文字 · 127.0.0.1:8080 · 请确认端口由可信服务使用");
+        if(importedSummary.empty() && isWeb()) set(Status,"官网模式 · Ctrl + Enter 记录回复 · Ctrl + N 新对话 · 仅本机保存");
         if(operation=="addAccounts") set(Status,from(state,"summary"));
         if(operation=="batchProxy") set(Status,from(state,"summary"));
         if(operation=="labels") set(Status,"已保存账号分组、标签、备注和置顶设置");
@@ -981,6 +991,8 @@ struct BackupPrompt {
     Text password;
     bool originals=false;
     bool config=false;
+    bool credential=false;
+    bool grokApi=false;
 };
 INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     if(message==WM_INITDIALOG){
@@ -988,10 +1000,16 @@ INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
         auto& request=*reinterpret_cast<BackupPrompt*>(lp);
         SetDlgItemTextW(dialog,501,request.save?
             L"备份含对话、提示词和代理地址。密码至少 12 字节，遗忘无法找回。留空将导出明文。":
-            L"加密备份请填写密码。普通 JSON 或旧版 ZIP 请留空。");
+            L"加密备份或登录凭据文件请填写密码。普通 JSON 或旧版 ZIP 请留空。");
         for(int id:{502,504}) SendDlgItemMessageW(dialog,id,EM_SETLIMITTEXT,256,0);
         if(request.config){
             SetDlgItemTextW(dialog,501,L"仅导出账号配置、代理地址和提示词，不含对话与密钥。密码至少 12 字节，留空导出明文。");
+            ShowWindow(GetDlgItem(dialog,505),SW_HIDE);
+        }
+        if(request.credential){
+            SetDlgItemTextW(dialog,501,request.grokApi?
+                L"仅导出此 Grok API 账号的 API Key、名称和模型，不含代理地址或代理认证。必须设置 12 至 256 字节密码，另一设备导入时使用相同密码。":
+                L"仅导出此 ChatGPT 账号的登录凭据，不含代理认证和对话。必须设置 12 至 256 字节密码，另一设备导入时使用相同密码。");
             ShowWindow(GetDlgItem(dialog,505),SW_HIDE);
         }
         if(!request.save){
@@ -1009,10 +1027,15 @@ INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     request.originals=IsDlgButtonChecked(dialog,505)==BST_CHECKED;
     request.password=utf8(first);
     bool mismatch=request.save && wcscmp(first,second)!=0;
-    bool invalid=first[0] && (request.password.size()<12 || request.password.size()>256);
+    bool invalid=(request.credential && !first[0]) ||
+                 (first[0] && (request.password.size()<12 || request.password.size()>256));
     SecureZeroMemory(first,sizeof(first));SecureZeroMemory(second,sizeof(second));
     if(request.save && request.originals && request.password.empty()){
         MessageBoxW(dialog,L"包含原件时必须设置备份密码。",L"My Grok",MB_ICONWARNING);
+        return TRUE;
+    }
+    if(request.credential && request.password.empty()){
+        MessageBoxW(dialog,L"导出登录凭据必须设置密码。",L"My Grok",MB_ICONWARNING);
         return TRUE;
     }
     if(mismatch || invalid){
@@ -1979,13 +2002,17 @@ void action(int id,int code){
     }
     case Import:case Export:{
         bool save=id==Export;
-        if(!save && !confirm(L"配置文件按 ID 更新账号设置，完整备份追加账号。请确认文件来源并核对代理。继续？")) break;
+        if(!save && !confirm(L"配置文件按 ID 更新账号设置，完整备份追加账号；加密登录凭据会新建对应的 ChatGPT 或 Grok API 账号。请确认文件来源并核对代理。继续？")) break;
         int scope=1;
         if(save){
             HMENU choices=CreatePopupMenu();
             AppendMenuW(choices,MF_STRING,5,L"仅配置 · 全部账号");
             AppendMenuW(choices,MF_STRING,1,L"全部账号与对话");
             AppendMenuW(choices,MF_STRING,2,L"当前账号");
+            if(isGPT() && current().value("signedIn",false))
+                AppendMenuW(choices,MF_STRING,6,L"加密导出 ChatGPT 登录凭据");
+            if(!isGPT() && !isWeb() && !isLocal() && current().value("ready",false))
+                AppendMenuW(choices,MF_STRING,7,L"加密导出 Grok API Key");
             if(!chat.empty()){
                 AppendMenuW(choices,MF_STRING,3,L"当前对话备份");
                 AppendMenuW(choices,MF_STRING,4,L"当前对话 · Markdown 明文");
@@ -2001,11 +2028,24 @@ void action(int id,int code){
             if(!file.empty()) begin({{"op","transcript"},{"owner",owner},{"chat",chat}},file);
             break;
         }
-        BackupPrompt prompt{save,{},false,scope==5};
+        if(scope==6 && (!isGPT() || !current().value("signedIn",false))){
+            MessageBoxW(win,L"请先切换到已登录的 ChatGPT 账号。",L"My Grok",MB_ICONINFORMATION);
+            break;
+        }
+        if(scope==7 && (isGPT() || isWeb() || isLocal() || !current().value("ready",false))){
+            MessageBoxW(win,L"请先切换到已保存 Grok API Key 的账号。",L"My Grok",MB_ICONINFORMATION);
+            break;
+        }
+        const bool credential=scope==6 || scope==7;
+        BackupPrompt prompt{save,{},false,scope==5,credential,scope==7};
         if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(500),win,passwordDialog,(LPARAM)&prompt)!=IDOK) break;
-        auto file=choose(save);
-        if(!file.empty()) begin({{"op",save?"export":"import"},{"config",scope==5},{"owner",scope>=2 && scope<5?owner:""},{"chat",scope==3?chat:""},
-                                 {"password",prompt.password},{"originals",prompt.originals}},file);
+        auto file=choose(save,false,false,credential);
+        Json command={{"op",save?"export":"import"},{"config",scope==5},
+                      {"owner",credential?owner:(scope>=2 && scope<5?owner:"")},{"chat",scope==3?chat:""},
+                      {"password",prompt.password},{"originals",prompt.originals}};
+        if(scope==6) command["credential"]="chatgpt";
+        if(scope==7) command["credential"]="grok_api";
+        if(!file.empty()) begin(std::move(command),file);
         break;
     }
     case FindAccount:{

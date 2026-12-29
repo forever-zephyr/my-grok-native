@@ -20,6 +20,45 @@ inline void storeApiKey(Db& d,const Text& id,const Text& key,const Text& proxy,c
     update.next();
 }
 
+inline Json exportApiCredential(Db& d,const Text& owner,const Vault& vault){
+    require(!owner.empty() && !chatGPT(d,owner) && !webProfile(d,owner) && !localProfile(d,owner),
+            "仅支持导出 Grok API 账号");
+    Query profile(d,"SELECT name,model,secret FROM profiles WHERE id=?",{owner});
+    require(profile.next(),"账号不存在");
+    auto secret=profile.get(2);
+    require(!secret.empty(),"此账号没有已保存的 API Key");
+    auto saved=vault(false,owner,secret);
+    auto key=saved.rfind("v1\n",0)==0?field(parse(saved.substr(3)),"key",4096):saved;
+    checkKey(key);
+    return {{"format","my-grok-native-api-key"},{"version",1},{"name",profile.get(0)},
+            {"model",profile.get(1)},{"apiKey",std::move(key)}};
+}
+
+inline Text importApiCredential(Db& d,const Json& transfer,const Vault& vault){
+    require(transfer.is_object() && transfer.size()==5 &&
+            transfer.value("format","")=="my-grok-native-api-key" && transfer.value("version",0)==1,
+            "无法识别 Grok API Key 文件");
+    Profile profile(Json{{"name",field(transfer,"name",96)},
+                         {"model",field(transfer,"model",128)},
+                         {"proxy",""}});
+    auto key=field(transfer,"apiKey",4096);
+    checkKey(key);
+    auto original=profile.name;
+    int suffix=1;
+    while(Query(d,"SELECT 1 FROM profiles WHERE name=?",{profile.name}).next()){
+        auto tail=" ("+std::to_string(++suffix)+")";
+        while(original.size()+tail.size()>96){
+            do {original.pop_back();} while(!original.empty() && (static_cast<unsigned char>(original.back())&0xc0)==0x80);
+            if(!original.empty() && static_cast<unsigned char>(original.back())>=0xc0) original.pop_back();
+        }
+        profile.name=original+tail;
+    }
+    auto owner=Query(d,"INSERT INTO profiles(name,model,proxy) VALUES(?,?,?) RETURNING id",
+                     {profile.name,profile.model,profile.proxy}).one();
+    storeApiKey(d,owner,key,"","",vault);
+    return owner;
+}
+
 inline void validateProxyAuth(Request&,const Json&);
 // Preview and save must resolve exactly the same inputs. Only reuse a proxy
 // password when the entire saved address, including its protocol, matches.

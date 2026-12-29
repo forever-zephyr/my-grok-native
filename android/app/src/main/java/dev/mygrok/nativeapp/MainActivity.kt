@@ -278,6 +278,8 @@ class Client(app: Application) : AndroidViewModel(app) {
     fun exportCommand() = when (exportScope) {
         "config" -> command("export").put("config", true)
         "account" -> command("export",owner)
+        "credentialChatGPT" -> command("export",owner).put("credential","chatgpt")
+        "credentialGrok" -> command("export",owner).put("credential","grok_api")
         "chat" -> command("export",owner,chat)
         else -> command("export")
     }
@@ -434,7 +436,14 @@ class Client(app: Application) : AndroidViewModel(app) {
                     }
                     op == "attachment" -> error = "附件已另存。请确认来源可信后再打开。"
                     op == "transcript" -> { panel = ""; error = "已保存 Markdown 明文对话" }
-                    op == "export" -> { panel = ""; error = "已导出，文件不含 API Key" }
+                    op == "export" -> {
+                        panel = ""
+                        error = when (cmd.optString("credential")) {
+                            "chatgpt" -> "ChatGPT 登录凭据已加密导出"
+                            "grok_api" -> "Grok API Key 已加密导出"
+                            else -> "已导出备份，文件不含 API Key"
+                        }
+                    }
                     else -> {
                         val accountChanged = owner != result.optString("owner") ||
                             (op == "logout" && cmd.optString("owner") == owner)
@@ -566,13 +575,19 @@ class MainActivity : ComponentActivity() {
             dismissButton = { TextButton({ vm.exportScope = "" }) { Text("取消") } })
     } else if (vm.exportScope.isNotEmpty()) {
         val importing = vm.exportScope == "import"
-        BackupPassword(importing, vm.exportScope == "config", { vm.exportScope = "" }) { password, originals ->
+        BackupPassword(
+            importing = importing,
+            config = vm.exportScope == "config",
+            credential = vm.exportScope.startsWith("credential"),
+            grokApiCredential = vm.exportScope == "credentialGrok",
+            dismiss = { vm.exportScope = "" },
+        ) { password, originals ->
             vm.pendingFile = (if (importing) command("import") else vm.exportCommand()).put("password",password)
                 .put("originals",originals)
             val scope = vm.exportScope
             vm.exportScope = ""
             if (importing) restore.launch(arrayOf("application/json","application/zip","application/x-zip-compressed","application/octet-stream"))
-            else export.launch("my-grok-$scope.json")
+            else export.launch(if (scope.startsWith("credential")) "my-grok-signin.mglogin" else "my-grok-$scope.json")
         }
     }
     vm.preview?.let { key(it) { PictureDialog(vm, it) } }
@@ -842,13 +857,19 @@ class MainActivity : ComponentActivity() {
                         if (gpt) FilledTonalButton({ vm.exportScope = "syncHistory" }, enabled = idle) {
                             Text("同步 ChatGPT 历史")
                         }
+                        if (gpt && active?.optBoolean("signedIn") == true) FilledTonalButton(
+                            { vm.exportScope = "credentialChatGPT" }, enabled = idle,
+                        ) { Text("加密导出 ChatGPT 登录凭据") }
+                        if (active != null && !gpt && !web && !local && active.optBoolean("ready")) FilledTonalButton(
+                            { vm.exportScope = "credentialGrok" }, enabled = idle,
+                        ) { Text("加密导出 Grok API Key") }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton({ vm.panel = "dav" }, enabled = idle) { Text("WebDAV 同步") }
                             TextButton({ vm.exportScope = "config" }, enabled = idle && active != null) { Text("仅导出配置") }
                         }
                         AccountList(vm, idle)
                         Text("支持 Native JSON 和旧版 My Grok ZIP。保留问答版本，可选恢复旧附件。",style=MaterialTheme.typography.bodySmall)
-                        Text("完整备份含对话，导入会追加账号。配置文件仅按 ID 合并账号设置。两者均排除密钥，可加密。",style=MaterialTheme.typography.bodySmall)
+                        Text("完整备份含对话，导入会追加账号。配置文件仅按 ID 合并账号设置。两者均排除密钥，可加密。ChatGPT 登录凭据和 Grok API Key 可单独加密转移。",style=MaterialTheme.typography.bodySmall)
                         Row {
                             TextButton({vm.exportScope="import"},enabled=idle){Text("导入备份")}
                             TextButton({vm.exportScope="account"},enabled=idle && active!=null){Text("导出此账号")}

@@ -86,6 +86,7 @@ int main(){
     Text mode,redirect,nonce,challenge,host,output,client,previousState;
     std::thread callback;
     int refresh=0,revokes=0,calls=0;
+    bool portableRequests=false;
     Sink browser=[&](const Text& url){
         CHECK(url.rfind("https://auth.openai.com/api/accounts/authorize?",0)==0);
         CHECK(parameter(url,"code_challenge_method")=="S256");
@@ -116,7 +117,9 @@ int main(){
     };
     Transport mock=[&](const Request& r,const Sink& sink,const std::atomic_bool&){
         ++calls;
-        CHECK(!r.local && !r.file && r.proxy=="http://localhost:9000" && r.proxyAuth=="user:fixture");
+        CHECK(!r.local && !r.file);
+        if(portableRequests) CHECK(r.proxy.empty() && r.proxyAuth.empty());
+        else CHECK(r.proxy=="http://localhost:9000" && r.proxyAuth=="user:fixture");
         if(r.service!=Service::ChatGPT) CHECK(r.key.empty());
         if(r.service==Service::Keys){sink(signer.keys.dump());return;}
         if(r.service==Service::Revoke){
@@ -187,6 +190,30 @@ int main(){
     CHECK(models.at("models")==Json::array({"z","a"}) && models.at("names").at("z")=="First");
     Json send={{"op","send"},{"owner",id},{"text","hi"}};
     CHECK(execute(send).contains("chat") && output=="hello" && refresh==1);
+    const char* portablePath="chatgpt_portable.db";
+    std::remove(portablePath);
+    auto credential=execute({{"op","export"},{"owner",id},{"credential","chatgpt"},
+                             {"password","chatgpt-transfer-password"}});
+    CHECK(!credential.contains("error") && credential.at("backup").at("format")=="my-grok-encrypted");
+    CHECK(credential.dump().find("renewed")==Text::npos && credential.dump().find("rotated")==Text::npos);
+    auto portableVault=[](bool seal,const Text& owner,const Text& data){
+        auto marker="android/"+owner+"\n";
+        if(seal) return marker+data;
+        CHECK(data.rfind(marker,0)==0);
+        return data.substr(marker.size());
+    };
+    portableRequests=true;
+    auto transferred=run(portablePath,
+        "LOCKED\nchatgpt-transfer-password\n"+credential.at("backup").dump(),
+        portableVault,[](const Text&){},cancel,mock);
+    CHECK(!transferred.contains("error") && transferred.at("summary").get<Text>().find("ChatGPT")!=Text::npos);
+    CHECK(transferred.at("accounts").size()==1 && transferred.at("accounts")[0].at("signedIn")==true);
+    auto portableModels=run(portablePath,
+        Json{{"op","models"},{"owner",transferred.at("owner")}}.dump(),
+        portableVault,[](const Text&){},cancel,mock);
+    portableRequests=false;
+    CHECK(!portableModels.contains("error") && portableModels.at("models")==Json::array({"z","a"}));
+    std::remove(portablePath);
     mode="incomplete";CHECK(execute(send).contains("error"));
     int before=calls;
     send["tools"]=Json::array({"web_search"});

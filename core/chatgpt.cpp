@@ -276,4 +276,66 @@ void logoutGPT(Db& d,const Text& owner,const Vault& vault,const Transport& send,
     }catch(...){warning="本机已退出，未确认远程撤销。请在 ChatGPT 设置中断开此应用。";}
     clearSession(d,owner);
 }
+Json exportChatGPTCredential(Db& d,const Text& owner,const Vault& vault){
+    require(!owner.empty() && chatGPT(d,owner),"仅支持导出 ChatGPT 登录凭据");
+    Query profile(d,"SELECT name FROM profiles WHERE id=?",{owner});
+    require(profile.next(),"账号不存在");
+    auto binding=readSecret(d,owner,vault,true);
+    auto current=readSecret(d,owner,vault,false);
+    require(!binding.empty() && !current.empty() && granted(current),"请先完成 ChatGPT 套餐授权");
+    auto client=field(binding,"client",256),sub=field(binding,"sub",512);
+    auto access=field(current,"access",32768),refresh=field(current,"refresh",32768);
+    require(access.find_first_not_of(Text(alphabet)+"-._~+/=")==Text::npos &&
+            refresh.find_first_not_of(Text(alphabet)+"-._~+/=")==Text::npos &&
+            current.at("expires").is_number_integer() && current.at("expires").get<int64_t>()>0,
+            "ChatGPT 登录凭据无效，请重新登录");
+    // Proxy credentials are local-only and must never leave this device.
+    Json portableBinding={{"client",client},{"sub",sub},{"welcomed",binding.value("welcomed",false)}};
+    Json portableSession={{"access",access},{"refresh",refresh},{"expires",current.at("expires")},
+                          {"scope",field(current,"scope",1024,true)}};
+    return {{"format","my-grok-native-session"},{"version",1},{"name",profile.get(0)},
+            {"binding",std::move(portableBinding)},{"session",std::move(portableSession)}};
+}
+Text importChatGPTCredential(Db& d,const Json& transfer,const Vault& vault){
+    require(transfer.is_object() && transfer.size()==5 &&
+            transfer.value("format","")=="my-grok-native-session" && transfer.value("version",0)==1,
+            "无法识别 ChatGPT 登录凭据文件");
+    Profile profile(Json{{"name",field(transfer,"name",96)},{"model","choose-model"},{"proxy",""}});
+    const auto& exportedBinding=transfer.at("binding");
+    const auto& exportedSession=transfer.at("session");
+    require(exportedBinding.is_object() && exportedBinding.size()==3 &&
+            exportedSession.is_object() && exportedSession.size()==4,"登录凭据格式无效");
+    auto client=field(exportedBinding,"client",256),sub=field(exportedBinding,"sub",512);
+    require(client!=dynamic && client.find_first_not_of(Text(alphabet)+"-_.:")==Text::npos,
+            "ChatGPT 注册信息无效");
+    auto access=field(exportedSession,"access",32768),refresh=field(exportedSession,"refresh",32768);
+    require(access.find_first_not_of(Text(alphabet)+"-._~+/=")==Text::npos &&
+            refresh.find_first_not_of(Text(alphabet)+"-._~+/=")==Text::npos,
+            "ChatGPT 登录令牌格式无效");
+    require(exportedSession.at("expires").is_number_integer(),"ChatGPT 登录有效期无效");
+    auto expires=exportedSession.at("expires").get<int64_t>();
+    require(expires>0,"ChatGPT 登录有效期无效");
+    auto scope=field(exportedSession,"scope",1024,true);
+    Json current={{"access",access},{"refresh",refresh},{"expires",expires},{"scope",scope},
+                  {"auth",""},{"proxy",""}};
+    require(granted(current),"凭据没有 ChatGPT 套餐权限");
+
+    auto original=profile.name;
+    int suffix=1;
+    while(Query(d,"SELECT 1 FROM profiles WHERE name=?",{profile.name}).next()){
+        auto tail=" ("+std::to_string(++suffix)+")";
+        while(original.size()+tail.size()>96){
+            do {original.pop_back();} while(!original.empty() && (static_cast<unsigned char>(original.back())&0xc0)==0x80);
+            if(!original.empty() && static_cast<unsigned char>(original.back())>=0xc0) original.pop_back();
+        }
+        profile.name=original+tail;
+    }
+    auto owner=Query(d,"INSERT INTO profiles(name,model,proxy) VALUES(?,?,?) RETURNING id",
+                     {profile.name,profile.model,profile.proxy}).one();
+    Query(d,"INSERT INTO chatgpt_profiles(owner) VALUES(?)",{owner}).next();
+    Json binding={{"client",client},{"sub",sub},{"welcomed",exportedBinding.at("welcomed").get<bool>()}};
+    storeSecret(d,owner,vault,binding,true);
+    storeSecret(d,owner,vault,current,false);
+    return owner;
+}
 }
