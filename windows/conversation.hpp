@@ -65,7 +65,7 @@ inline void format(HWND log,const std::string& style,const Appearance& view){
     SendMessageW(log,EM_SETCHARFORMAT,SCF_SELECTION,reinterpret_cast<LPARAM>(&fmt));
 }
 
-inline bool copy(HWND owner,const std::wstring& text){
+inline bool copy(HWND owner,const std::wstring& text,bool sensitive=false){
     size_t bytes=(text.size()+1)*sizeof(wchar_t);
     HGLOBAL data=GlobalAlloc(GMEM_MOVEABLE,bytes);
     if(!data) return false;
@@ -75,7 +75,14 @@ inline bool copy(HWND owner,const std::wstring& text){
     GlobalUnlock(data);
     bool ok=false;
     if(OpenClipboard(owner)){
-        ok=EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,data)!=nullptr;
+        ok=EmptyClipboard()!=FALSE;
+        if(ok && sensitive){
+            const auto exclude=RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+            auto marker=GlobalAlloc(GHND,sizeof(DWORD));
+            ok=exclude && marker && SetClipboardData(exclude,marker)!=nullptr;
+            if(!ok && marker) GlobalFree(marker);
+        }
+        if(ok) ok=SetClipboardData(CF_UNICODETEXT,data)!=nullptr;
         CloseClipboard();
     }
     if(!ok) GlobalFree(data);

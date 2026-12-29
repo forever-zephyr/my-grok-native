@@ -1,10 +1,7 @@
 package dev.mygrok.nativeapp
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
-import android.os.PersistableBundle
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -45,18 +42,7 @@ import androidx.compose.ui.unit.dp
     val copy = vm.draft.isNotBlank()
     val link = vm.state.optString("webLink")
     FilledTonalButton({
-        if (copy) {
-            val clip = ClipData.newPlainText("提问", vm.draft)
-            clip.description.extras = PersistableBundle().apply {
-                putBoolean("android.content.extra.IS_SENSITIVE", true)
-            }
-            try {
-                checkNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
-            } catch (_: Exception) {
-                vm.error = "无法复制提问，请手动复制。"
-                return@FilledTonalButton
-            }
-        }
+        if (copy && !vm.copyText(context, vm.draft, "提问", sensitive = true)) return@FilledTonalButton
         vm.flushDraft()
         // Only the root or an owner-scoped conversation URL validated by the C++ core.
         try {
@@ -71,6 +57,8 @@ import androidx.compose.ui.unit.dp
         copy -> "复制提问并打开官网"
         else -> "打开 Grok 官网"
     }) }
+    TextButton({ vm.copyText(context, link.ifEmpty { "https://grok.com/" }, "官网链接", sensitive = true) },
+        enabled = idle, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("复制官网链接") }
 }
 
 @Composable internal fun RecordAnswer(vm: Client, idle: Boolean) {

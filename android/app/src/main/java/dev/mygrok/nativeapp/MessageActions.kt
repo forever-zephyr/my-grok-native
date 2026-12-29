@@ -73,13 +73,20 @@ private fun Client.findTurn(query: String, direction: String = "") {
     }
 }
 
-internal fun Client.copyText(context: android.content.Context, text: String, label: String) {
-    try {
-        checkNotNull(context.getSystemService(ClipboardManager::class.java))
-            .setPrimaryClip(ClipData.newPlainText(label, text))
+internal fun Client.copyText(context: android.content.Context, text: String, label: String, sensitive: Boolean = false): Boolean {
+    return try {
+        val clip = ClipData.newPlainText(label, text)
+        if (sensitive) clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean("android.content.extra.IS_SENSITIVE", true)
+        }
+        checkNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
         if (android.os.Build.VERSION.SDK_INT < 33)
             Toast.makeText(context, "已复制$label", Toast.LENGTH_SHORT).show()
-    } catch (_: Exception) { error = "无法访问剪贴板" }
+        true
+    } catch (_: Exception) {
+        error = "无法访问剪贴板"
+        false
+    }
 }
 
 @Composable internal fun TurnActions(vm: Client, turn: JSONObject) {

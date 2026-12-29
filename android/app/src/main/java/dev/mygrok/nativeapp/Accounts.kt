@@ -192,18 +192,33 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
     var auth by remember(p) { mutableStateOf("") }
     var clear by remember(p) { mutableStateOf(false) }
     var warn by remember { mutableStateOf(false) }
+    var copyOnly by remember { mutableStateOf(false) }
     fun login() {
         val cmd = command("loginGPT", p?.getString("id").orEmpty()).put("name", name)
             .put("proxy", proxy).put("auth", auth).put("clearAuth", clear).put("consent", true)
         if (p != null) cmd.put("returnOwner", vm.owner).put("chat", vm.chat)
-        vm.execute(cmd)
+        vm.execute(cmd, copyLogin = copyOnly)
+    }
+    fun start(copy: Boolean) {
+        copyOnly = copy
+        if (p == null && vm.hasPendingExtras) warn = true else login()
     }
     Text("ChatGPT", style = MaterialTheme.typography.headlineSmall)
-    Text("继续后在系统浏览器授权。发送文字会使用所选 ChatGPT 套餐额度，可能消耗点数。对话保存在本机，不同步官网历史。")
+    Text("可打开默认浏览器，或复制链接到本机其他浏览器授权。发送文字会使用所选 ChatGPT 套餐额度，可能消耗点数。对话保存在本机，不同步官网历史。")
     if (vm.busy == "loginGPT") {
         LinearProgressIndicator(Modifier.fillMaxWidth())
-        Text("正在等待浏览器授权，完成后请返回。五分钟内有效。")
-        TextButton(vm::cancel) { Text("取消登录") }
+        Text(when {
+            vm.loginLinkCopied -> "已复制授权链接，请粘贴到本机浏览器。"
+            vm.canCopyLoginLink -> "正在等待浏览器授权，完成后请返回。"
+            else -> "正在准备登录…"
+        })
+        Text("请保留本页，五分钟内完成授权。请勿将链接发给他人。", style = MaterialTheme.typography.bodySmall)
+        Row {
+            OutlinedButton(vm::copyLoginLink, enabled = vm.canCopyLoginLink) {
+                Text(if (vm.loginLinkCopied) "重新复制链接" else "复制授权链接")
+            }
+            TextButton(vm::cancel) { Text("取消登录") }
+        }
         return
     }
     OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
@@ -218,8 +233,8 @@ internal val Client.hasPendingExtras get() = files.isNotEmpty() || tools.isNotEm
             supportingText = { Text("仅使用可信代理。地址相同时留空沿用已保存的认证。") })
         if (p?.optBoolean("signedIn") == true) FilterChip(clear, { clear = !clear; auth = "" }, { Text("清除代理认证") })
     }
-    Button({ if (p == null && vm.hasPendingExtras) warn = true else login() },
-        enabled = idle && name.isNotBlank()) { Text("Continue with ChatGPT") }
+    Button({ start(false) }, enabled = idle && name.isNotBlank()) { Text("Continue with ChatGPT") }
+    OutlinedButton({ start(true) }, enabled = idle && name.isNotBlank()) { Text("复制授权链接") }
     TextButton(vm::managePlan, enabled = idle) { Text("管理套餐用量 ↗") }
     Row {
         if (p?.optBoolean("signedIn") == true) TextButton({ vm.panel = "logout" }, enabled = idle) { Text("退出账号") }

@@ -24,7 +24,7 @@ using Wide = std::wstring;
 namespace fs = std::filesystem;
 enum Control {
     Accounts=100, FindAccount, Add, Edit, Preferences, UsageButton, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export, Dav,
-    SyncHistory, Header, Log, Draft, Send, WebOpen, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
+    SyncHistory, Header, Log, Draft, Send, WebOpen, CopyLink, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
     SwitchModel, Favorite, Earlier, Latest, FindMessage, CloseFind, Bookmarks, Outline, Follow, MoreTurn, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, Route, End
 };
@@ -51,6 +51,9 @@ bool isWeb(){return current().value("web",false);}
 bool isGPT(){return current().value("chatgpt",false);}
 bool isLocal(){return current().value("local",false);}
 Text pending, selectedVersionTurn;
+// The worker only writes queuedLoginLink under gate. Clipboard operations run on the UI thread.
+Text queuedLoginLink, loginLink;
+bool copyLogin=false;
 Json completed;
 int dpi=96;
 int px(int n){return MulDiv(n,dpi,96);}
@@ -346,9 +349,16 @@ void layout(){
         EnableWindow(controls[Prev],!busy && state.at("page").get<int>()>0);
         EnableWindow(controls[Next],!busy && state.at("more").get<bool>());
         bool web=isWeb();
-        ShowWindow(controls[WebOpen],web || !any?SW_SHOW:SW_HIDE);
-        if(web || !any){
-            place(WebOpen,x,54,right,34);
+        const bool signingIn=busy && operation=="loginGPT";
+        ShowWindow(controls[WebOpen],!signingIn && (web || !any)?SW_SHOW:SW_HIDE);
+        ShowWindow(controls[CopyLink],signingIn || web?SW_SHOW:SW_HIDE);
+        if(signingIn || web){
+            set(CopyLink,signingIn?"复制授权链接":"复制官网链接");
+            place(CopyLink,signingIn?x:w-148,54,signingIn?right:132,34);
+            EnableWindow(controls[CopyLink],signingIn?!loginLink.empty() && !stop:!busy);
+        }
+        if(signingIn || web || !any){
+            place(WebOpen,x,54,web?right-140:right,34);
             for(int id:{ActiveModel,SwitchModel,Favorite,ModelList}) ShowWindow(controls[id],SW_HIDE);
         }
         if(web){
@@ -620,6 +630,10 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
     auto draft=captureDraft();
     draftDirty=false;
     operation=from(cmd,"op");busy=true;stop=false;pending.clear();
+    if(operation=="loginGPT"){
+        copyLogin=cmd.value("copyLogin",false);
+        cmd.erase("copyLogin");
+    }
     if(operation=="version") selectedVersionTurn=from(cmd,"turn");
     if(operation=="send"){
         set(Send,"停止");
@@ -630,7 +644,7 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
     }
     if(operation=="models") set(ModelList,"停止");
     if(operation=="probe"){clearPreviewModels();set(Fetch,"停止测试");}
-    set(Status,operation=="syncHistory"?"正在读取 ChatGPT 历史…":operation=="loginGPT"?"请在浏览器完成 ChatGPT 授权后返回，五分钟内有效":"正在处理…");layout();
+    set(Status,operation=="syncHistory"?"正在读取 ChatGPT 历史…":operation=="loginGPT"?"正在准备 ChatGPT 授权…":"正在处理…");layout();
     SetTimer(win,1,65,nullptr);
     worker=std::thread([cmd=std::move(cmd),file,draft=std::move(draft),prior=std::move(draftWrite),paths=std::move(paths)]() mutable {
         try{
@@ -707,8 +721,10 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
                 sink(R"({"data":[{"id":"fixture"}]})");
             };
             completed=run(path,raw,protect,[](const Text& s){std::lock_guard<std::mutex> lock(gate);pending+=s;},stop,transport,operation=="send"?attachments.bytes:empty,[](const Text& url){
-                if(smoke || reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",wide(url).c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
-                    throw Error{"无法打开系统浏览器"};
+                if(!copyLogin && (smoke || reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",wide(url).c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32))
+                    throw Error{"无法打开默认浏览器，请重新登录并选择「复制授权链接」"};
+                std::lock_guard<std::mutex> lock(gate);
+                queuedLoginLink=url;
             });
             if(operation=="previewAccounts" && !completed.contains("error")) completed["text"]=std::move(cmd.at("text"));
             if(operation=="attachment" && completed.contains("bytes"))
@@ -728,6 +744,7 @@ void showIndex(const Json& index);
 void action(int id,int code);
 void finish(){
     worker.join();busy=false;KillTimer(win,1);
+    loginLink.clear();queuedLoginLink.clear();
     POINT scroll{};
     const bool keepScroll=(operation=="send" && !following) || operation=="mark" || operation=="preferences";
     if(keepScroll) msg(Log,EM_GETSCROLLPOS,0,(LPARAM)&scroll);
@@ -1531,7 +1548,7 @@ INT_PTR CALLBACK gptDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
         bool existing=!from(cmd,"owner").empty();
         ShowWindow(GetDlgItem(h,865),existing?SW_SHOW:SW_HIDE);
         for(int id:{864,866}) ShowWindow(GetDlgItem(h,id),existing && current().value("signedIn",false)?SW_SHOW:SW_HIDE);
-        if(smoke) PostMessageW(h,WM_COMMAND,IDCANCEL,0);
+        if(smoke) PostMessageW(h,WM_COMMAND,867,0);
         return TRUE;
     }
     if(m!=WM_COMMAND) return FALSE;
@@ -1548,10 +1565,11 @@ INT_PTR CALLBACK gptDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
                        L"ChatGPT",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES) EndDialog(h,id);
         return TRUE;
     }
-    if(id!=IDOK) return FALSE;
+    if(id!=IDOK && id!=867) return FALSE;
     wchar_t name[97]{},proxy[321]{},auth[513]{};
     GetDlgItemTextW(h,861,name,97);GetDlgItemTextW(h,862,proxy,321);GetDlgItemTextW(h,863,auth,513);
     auto& cmd=*reinterpret_cast<Json*>(GetWindowLongPtrW(h,DWLP_USER));
+    cmd["copyLogin"]=id==867;
     cmd["name"]=utf8(name);cmd["proxy"]=utf8(proxy);cmd["auth"]=utf8(auth);
     SecureZeroMemory(auth,sizeof(auth));
     cmd["clearAuth"]=IsDlgButtonChecked(h,866)==BST_CHECKED;
@@ -1698,6 +1716,11 @@ INT_PTR CALLBACK answerDialog(HWND h,UINT m,WPARAM wp,LPARAM){
 }
 void action(int id,int code){
     if(busy){
+        if(id==CopyLink && operation=="loginGPT" && !stop && !loginLink.empty()){
+            set(Status,conversation::copy(win,wide(loginLink),true)?
+                "已复制授权链接，请在五分钟内粘贴到本机浏览器完成授权。请勿转发。":"无法访问剪贴板，请重试复制授权链接");
+            return;
+        }
         if(id==SearchButton && operation=="globalSearch"){stop=true;set(Status,"正在停止搜索…");return;}
         if((id==SyncHistory && operation=="syncHistory") || (id==Dav && operation=="dav")){stop=true;set(Status,"正在取消同步…");return;}
         if(id==Follow && operation=="send"){followStream(!following);return;}
@@ -1872,6 +1895,13 @@ void action(int id,int code){
         if(choice==2) editWeb(false);
         if(choice==3) editLocal(false);
         if(choice==4) editGPT(false);
+        break;
+    }
+    case CopyLink:{
+        if(!isWeb()) break;
+        auto link=from(state,"webLink");
+        set(Status,conversation::copy(win,wide(link.empty()?"https://grok.com/":link),true)?
+            "已复制官网链接，请粘贴到所选浏览器。":"无法访问剪贴板");
         break;
     }
     case WebOpen:{
@@ -2092,7 +2122,7 @@ void initialize(){
     create(Draft,L"EDIT",L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN,true);
     msg(Draft,EM_SETLIMITTEXT,65536);
     button(SyncHistory,L"同步官网历史…");
-    button(WebOpen,L"官网模式 · 无需 API Key");
+    button(WebOpen,L"官网模式 · 无需 API Key");button(CopyLink,L"复制官网链接");
     button(Send,L"发送");create(Status,L"STATIC",L"",SS_NOPREFIX);
     create(NameLabel,L"STATIC",L"账号名称");create(KeyLabel,L"STATIC",L"API Key");
     create(ProxyLabel,L"STATIC",L"代理（留空直连）    http://主机:端口 或 socks5h://主机:端口");
@@ -2135,7 +2165,14 @@ LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM a,LPARAM b){
         if(a==2){if(!speech.speaking()) stopSpeech();return 0;}
         if(a==3){stopSpeech();set(Status,"听写已停止");return 0;}
         Text text;
-        {std::lock_guard<std::mutex> lock(gate);text.swap(pending);}
+        Text ready;
+        {std::lock_guard<std::mutex> lock(gate);text.swap(pending);ready.swap(queuedLoginLink);}
+        if(!ready.empty() && busy && operation=="loginGPT" && !stop){
+            loginLink=std::move(ready);
+            EnableWindow(controls[CopyLink],TRUE);
+            if(copyLogin) action(CopyLink,BN_CLICKED);
+            else set(Status,"请在本机浏览器中完成授权，五分钟内有效。也可复制链接到其他浏览器。");
+        }
         if(!text.empty()) append(text);
         return 0;
     }
@@ -2386,11 +2423,20 @@ int launch(HINSTANCE instance,int show){
         action(ChatSettings,BN_CLICKED);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && !from(state,"webLink").empty() && value(WebOpen)=="继续官网对话";
+        action(CopyLink,BN_CLICKED);
+        saved=saved && value(Status).find("已复制官网链接")==0;
         editLocal(false);
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && isLocal() && from(current(),"model")=="local" && value(Header)=="本机" &&
               from(state,"webLink").empty() && value(Send)=="发送";
-        saved=saved && editGPT(false) && isLocal();
+        editGPT(false);
+        while(busy && loginLink.empty() && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && busy && copyLogin && loginLink.rfind("https://auth.openai.com/api/accounts/authorize?",0)==0 &&
+              loginLink.find("redirect_uri=http%3A%2F%2F127.0.0.1%3A")!=Text::npos &&
+              value(Status).find("已复制授权链接")==0 && IsWindowEnabled(controls[CopyLink]);
+        if(busy) action(Send,BN_CLICKED);
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && loginLink.empty() && isLocal() && value(Status)=="已取消登录";
         auto labels=current();
         labels["op"]="labels";labels["owner"]=state.at("owner");
         if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(880),win,directoryDialog,(LPARAM)&labels)!=IDOK) return 26;

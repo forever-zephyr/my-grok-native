@@ -419,6 +419,9 @@ class ClientTest {
         ui.onNodeWithText("保存快捷入口").performScrollTo().performClick()
         ui.waitUntil(15000) { client.busy.isEmpty() && client.state.optString("webLink") == url }
         ui.onNodeWithText("继续官网对话").assertExists()
+        ui.onNodeWithText("复制官网链接").performClick()
+        val clipboard = checkNotNull(ui.activity.getSystemService(android.content.ClipboardManager::class.java))
+        ui.runOnIdle { Assert.assertEquals(url, clipboard.primaryClip?.getItemAt(0)?.text?.toString()) }
         fun share(text: String) {
             ui.runOnIdle {
                 ui.activity.startActivity(android.content.Intent(ui.activity, MainActivity::class.java)
@@ -451,6 +454,29 @@ class ClientTest {
         ui.onNodeWithText("Continue with ChatGPT").performScrollTo().performClick()
         ui.onNodeWithText("代理地址（可选）").assertExists()
         ui.onNodeWithText("管理套餐用量 ↗").assertExists()
+        // Exercise the JNI loopback listener without opening a browser or contacting a provider.
+        ui.onNodeWithText("复制授权链接").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.loginLinkCopied }
+        val copied = ui.runOnIdle {
+            val clip = checkNotNull(clipboard.primaryClip)
+            Assert.assertTrue(clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
+            clip.getItemAt(0).text.toString()
+        }
+        val authUri = android.net.Uri.parse(copied)
+        Assert.assertTrue(copied.startsWith("https://auth.openai.com/api/accounts/authorize?"))
+        Assert.assertTrue(authUri.getQueryParameter("redirect_uri")?.startsWith("http://127.0.0.1:") == true)
+        Assert.assertTrue(authUri.getQueryParameter("code_challenge_method") == "S256")
+        Assert.assertFalse(authUri.queryParameterNames.any { it in listOf("code_verifier", "access_token", "refresh_token", "code") })
+        ui.runOnIdle { clipboard.clearPrimaryClip() }
+        ui.onNodeWithText("重新复制链接").performScrollTo().performClick()
+        ui.runOnIdle {
+            Assert.assertTrue(copied == clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+            clipboard.clearPrimaryClip()
+        }
+        ui.onNodeWithText("取消登录").performScrollTo().performClick()
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.error == "已取消登录" }
+        ui.runOnIdle { Assert.assertFalse(client.canCopyLoginLink || client.loginLinkCopied) }
+        ui.onNodeWithText("知道了").performClick()
         ui.onNodeWithText("取消").performScrollTo().performClick()
         ui.runOnIdle { Assert.assertTrue(client.current!!.getBoolean("local")) }
 

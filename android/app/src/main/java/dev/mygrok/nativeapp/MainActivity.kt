@@ -177,6 +177,17 @@ class Client(app: Application) : AndroidViewModel(app) {
     fun managePlan() {
         runCatching { browse("https://chatgpt.com/settings/usage") }.onFailure { error = "无法打开浏览器" }
     }
+    private var loginLink by mutableStateOf("")
+    val canCopyLoginLink get() = loginLink.isNotEmpty() && busy == "loginGPT"
+    var loginLinkCopied by mutableStateOf(false)
+        private set
+    @Volatile private var loginCancelled = false
+
+    fun copyLoginLink() {
+        if (canCopyLoginLink)
+            loginLinkCopied = copyText(getApplication<Application>(), loginLink, "授权链接", sensitive = true)
+    }
+
     private fun browse(url: String) {
         getApplication<Application>().startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -283,9 +294,20 @@ class Client(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    init { bridge.openBrowser = ::browse; execute(command("view")) }
-    override fun onCleared() { flushDraft(); reader.stop(); if (busy in listOf("send", "models", "probe", "loginGPT", "syncHistory", "dav", "globalSearch")) bridge.cancel() }
-    fun cancel() = bridge.cancel()
+    init { execute(command("view")) }
+    override fun onCleared() {
+        flushDraft()
+        reader.stop()
+        if (busy in listOf("send", "models", "probe", "loginGPT", "syncHistory", "dav", "globalSearch")) cancel()
+    }
+    fun cancel() {
+        if (busy == "loginGPT") {
+            loginCancelled = true
+            loginLink = ""
+            loginLinkCopied = false
+        }
+        bridge.cancel()
+    }
     fun edit(p: JSONObject?) {
         editing = p
         panel = "edit"
@@ -293,7 +315,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     fun view(id: String = owner, thread: String = "", page: Int = 0) =
         execute(command("view", id, thread).put("page", page))
 
-    fun execute(cmd: JSONObject, uri: Uri? = null, onPreview: ((JSONObject) -> Unit)? = null) {
+    fun execute(cmd: JSONObject, uri: Uri? = null, copyLogin: Boolean = false, onPreview: ((JSONObject) -> Unit)? = null) {
         if (busy.isNotEmpty()) return
         val op = cmd.getString("op")
         val writing = op == "export" || op == "transcript" || op == "attachment"
@@ -304,12 +326,31 @@ class Client(app: Application) : AndroidViewModel(app) {
         dismissFailure()
         stream.setLength(0)
         generation++
+        if (op == "loginGPT") {
+            loginCancelled = false
+            val request = generation
+            // JNI supplies the complete authorization URL only after binding the callback socket.
+            bridge.openBrowser = { url ->
+                // JNI resets its cancellation flag at dispatch, after any queued draft save.
+                if (loginCancelled) bridge.cancel()
+                else viewModelScope.launch {
+                    if (request == generation && busy == "loginGPT" && !loginCancelled) {
+                        loginLink = url
+                        if (copyLogin) copyLoginLink()
+                        else runCatching { browse(url) }.onFailure {
+                            error = "无法打开默认浏览器，请复制授权链接到本机浏览器。"
+                        }
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             try {
                 if (saved?.await() == false) {
                     error = "草稿保存失败，输入已保留。请检查存储空间。"
                     return@launch
                 }
+                if (op == "loginGPT" && loginCancelled) return@launch
                 val result = withContext(storage) {
                     if (op == "previewAccounts" && uri != null) {
                         val text = checkNotNull(resolver.openInputStream(uri)).use { readAccountList(it) }
@@ -430,6 +471,11 @@ class Client(app: Application) : AndroidViewModel(app) {
                     else if (op == "previewAccounts") "无法读取清单，请选择不超过 512 KiB 的 UTF-8 文件"
                     else "操作失败，请检查文件权限、格式和大小（最多 16 MiB）"
             } finally {
+                if (op == "loginGPT") {
+                    bridge.openBrowser = null
+                    loginLink = ""
+                    loginLinkCopied = false
+                }
                 partial = ""
                 busy = ""
             }
