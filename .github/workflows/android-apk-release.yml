@@ -105,15 +105,30 @@ jobs:
           PIN: ${{ vars.ANDROID_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          "$TOOLS/apksigner" verify --verbose --print-certs "dist/$APK" > "$RUNNER_TEMP/verify"
+          "$TOOLS/apksigner" verify --verbose --print-certs-pem "dist/$APK" > "$RUNNER_TEMP/verify"
           grep -E '^Verified using v2 scheme .*: true$' "$RUNNER_TEMP/verify"
           grep -E '^Verified using v3 scheme .*: true$' "$RUNNER_TEMP/verify"
           grep -Fx "Number of signers: 1" "$RUNNER_TEMP/verify"
-          if grep -qi 'certificate DN: .*CN=Android Debug' "$RUNNER_TEMP/verify"; then exit 1; fi
-          cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/verify")"
-          [[ "$cert" =~ ^[[:xdigit:]]{64}$ ]]
-          test "$cert" = "$(cat "$RUNNER_TEMP/expected-cert")"
-          if [[ -n "$PIN" ]]; then test "$cert" = "$(printf '%s' "$PIN" | tr -d ':' | tr A-F a-f)"; fi
+          # Signer labels vary by SDK. Hash the certificate from the verified APK itself.
+          if [[ "$(grep -c -- '-----BEGIN CERTIFICATE-----' "$RUNNER_TEMP/verify")" != 1 ]]; then
+            echo "::error::Expected exactly one APK signing certificate."
+            exit 1
+          fi
+          openssl x509 -in "$RUNNER_TEMP/verify" -outform DER -out "$RUNNER_TEMP/signer.der"
+          subject="$(openssl x509 -inform DER -in "$RUNNER_TEMP/signer.der" -noout -subject -nameopt RFC2253)"
+          if grep -qi 'CN=Android Debug' <<< "$subject"; then
+            echo "::error::Refusing an Android debug certificate."
+            exit 1
+          fi
+          cert="$(sha256sum "$RUNNER_TEMP/signer.der" | cut -d' ' -f1)"
+          if [[ "$cert" != "$(cat "$RUNNER_TEMP/expected-cert")" ]]; then
+            echo "::error::APK signer does not match the selected keystore certificate."
+            exit 1
+          fi
+          if [[ -n "$PIN" && "$cert" != "$(printf '%s' "$PIN" | tr -d ':' | tr A-F a-f)" ]]; then
+            echo "::error::APK signer does not match ANDROID_CERT_SHA256."
+            exit 1
+          fi
           "$TOOLS/zipalign" -c -P 16 4 "dist/$APK"
           cp input/LICENSE input/README.md dist/
           printf '%s\n' "$cert" > dist/certificate-sha256.txt

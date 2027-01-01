@@ -107,7 +107,7 @@ My Grok 的独立轻量版，使用 C++17 共享聊天、账号、网络和存�
 - 添加或编辑时选「直连」「HTTP」或「SOCKS5」，按需补全地址。手动测试使用当前表单，密钥留空时使用此账号已保存的密钥。测试只请求官方模型列表，可随时停止，不发聊天消息，也不会写入账号配置。改动密钥、地址或认证后，原测试结果失效。
 - 成功后显示连接方式、请求耗时与可选模型数。Android 点模型标签，Windows 从模型下拉框选择，最后点「保存账号」。测试成功只说明此次能获取模型列表，具体模型的推理权限、额度和后续连通性仍需单独确认。
 
-### 0.21.1 导入后设置与筛选
+### 0.21.2 导入后设置与筛选
 
 1. 在原设备导出「仅导出配置」或完整备份，在新设备打开「账号与备份 → 导入备份」。如有未发送的附件或已选工具，Android 会先提示是否继续。配置按 ID 合并并保留本机凭据和对话，备份追加账号，同名时自动加序号。两种文件都不包含登录会话或 API Key。导入前请核对文件来源，导入后请核对代理和提示词。
 2. Android 显示本次导入的账号数量和设置进度。点待办行可在本机填写 Grok API Key 或打开 ChatGPT 官方授权。保存后仍停留在本次清单。选「稍后设置」可在账号页点「查看上次导入」继续。点「完成」、应用进程结束或下一次成功导入后，旧清单会关闭。可随时从「待设置」找回未完成的账号。
@@ -299,6 +299,8 @@ Android 打开顶部账号菜单，可导出全部账号或当前账号，在「
 在 GitHub 上 fork 后启用 Actions，选择 **Build and test → Run workflow**。推送到 main 或提交 PR 也会触发。无需配置真实 API Key、签名凭据或自托管运行器。只使用 GitHub Actions 进行构建和测试。
 
 ### Android 正式签名
+
+从 0.21.2 起，流水线使用 [apksigner 的 PEM 输出](https://android.googlesource.com/platform/tools/apksig/+/master/src/apksigner/java/com/android/apksigner/help_verify.txt) 读取 APK 签名证书，按 DER 字节计算 SHA-256，避免依赖不同 SDK 版本的签名人描述。正式包要求只有一个签名人，拒绝调试证书。预览构建会单独验证调试证书的读取流程。
 
 在仓库 Actions Secrets 中配置 `KEY_JKS`（Base64 编码的密钥库）、`ANDROID_STORE_PASSWORD` 和 `ANDROID_KEY_PASSWORD`。用仓库变量 `ALIAS` 指定别名，也兼容同名 Secret。可设置变量 `ANDROID_CERT_SHA256` 固定签名证书指纹。请在仓库之外安全备份原密钥库和密码。
 
