@@ -28,7 +28,7 @@ My Grok 的独立轻量版，使用 C++17 共享聊天、账号、网络和存�
 
 ## 下载与第一次使用
 
-1. Android 正式签名包在 [Android APK Release](https://github.com/forever-zephyr/my-grok-native/actions/workflows/android-apk-release.yml) 的 `release-apk` 制品中。Windows 和 Android 预览包请打开 [Build and test](https://github.com/forever-zephyr/my-grok-native/actions/workflows/build.yml)。登录 GitHub 后选择对应运行，在 Artifacts 中下载压缩包。
+1. 从 [最新正式版](https://github.com/forever-zephyr/my-grok-native/releases/latest) 下载 `my-grok-native.apk`，同页提供 APK 校验和、签名证书指纹和软件物料清单。Windows 和 Android 预览包请打开 [Build and test](https://github.com/forever-zephyr/my-grok-native/actions/workflows/build.yml)。登录 GitHub 后选择对应运行，在 Artifacts 中下载压缩包。
 2. Windows 10/11 x64 解压后运行 `MyGrok.exe`。Android 8.0 及以上的 ARM64 手机安装压缩包内的 APK。应用 ID 为 `dev.mygrok.nativeapp`，可与旧版共存。
 3. 无需密钥时，点「官网模式 · 无需 API Key」创建本地记录。使用 API 时，Android 点「添加账号」，Windows 点左栏「添加 → 添加 API 账号」，输入名称和个人 [Grok API Key](https://console.x.ai/team/default/api-keys)。先用默认模型 `grok-4.7`，或填写账号可用的模型 ID。可以先点「测试连接并获取模型」，选择模型后再保存。
 4. 切换账号时，列表只显示当前账号的对话。新建对话使用该账号的默认模型，旧对话保留原模型，也能单独切换。Windows 支持 `Ctrl+Enter` 发送、`Ctrl+N` 新建对话。
@@ -107,9 +107,9 @@ My Grok 的独立轻量版，使用 C++17 共享聊天、账号、网络和存�
 - 添加或编辑时选「直连」「HTTP」或「SOCKS5」，按需补全地址。手动测试使用当前表单，密钥留空时使用此账号已保存的密钥。测试只请求官方模型列表，可随时停止，不发聊天消息，也不会写入账号配置。改动密钥、地址或认证后，原测试结果失效。
 - 成功后显示连接方式、请求耗时与可选模型数。Android 点模型标签，Windows 从模型下拉框选择，最后点「保存账号」。测试成功只说明此次能获取模型列表，具体模型的推理权限、额度和后续连通性仍需单独确认。
 
-### 0.21.0 导入后设置与筛选
+### 0.21.1 导入后设置与筛选
 
-1. 在原设备导出「仅导出配置」或完整备份，在新设备打开「账号与备份 → 导入备份」。配置按 ID 合并并保留本机凭据和对话，备份追加账号，同名时自动加序号。两种文件都不包含登录会话或 API Key。导入前请核对文件来源，导入后请核对代理和提示词。
+1. 在原设备导出「仅导出配置」或完整备份，在新设备打开「账号与备份 → 导入备份」。如有未发送的附件或已选工具，Android 会先提示是否继续。配置按 ID 合并并保留本机凭据和对话，备份追加账号，同名时自动加序号。两种文件都不包含登录会话或 API Key。导入前请核对文件来源，导入后请核对代理和提示词。
 2. Android 显示本次导入的账号数量和设置进度。点待办行可在本机填写 Grok API Key 或打开 ChatGPT 官方授权。保存后仍停留在本次清单。选「稍后设置」可在账号页点「查看上次导入」继续。点「完成」、应用进程结束或下一次成功导入后，旧清单会关闭。可随时从「待设置」找回未完成的账号。
 3. Android 可组合分组、多个关键词和账号状态查找。Windows 按 `Ctrl+K` 搜索，用 `Alt+1`、`Alt+2`、`Alt+3` 切换全部、待设置、可用。Windows 的导入提示只统计本次文件，账号面板显示本机所有账号。官网模式可手动记录，本机模型需另行启动服务。「可使用」表示已满足本地配置要求，不代表实时联网检测通过。
 4. Android 模型列表可按名称和 ID 组合搜索、只看收藏、每次展开 24 项。历史搜索可用键盘提交，未提交新词时暂停对旧结果的操作。批量整理支持「仅选无草稿」，无匹配时可重置搜索和文件夹。
