@@ -55,7 +55,8 @@ int main(){
         const auto& account=appended.at("accounts").at(i+2);
         CHECK(appended.at("importedAccounts").at(i)==account.at("id"));
         CHECK(account.at("id")!=id && account.at("id")!=api);
-        CHECK(account.at("name")==appended.at("accounts").at(i).at("name").get<Text>()+" (2)");
+        // The destination's existing accounts were merged in random ID order.
+        CHECK(account.at("name")==full.at("accounts").at(i).at("name").get<Text>()+" (2)");
     }
     auto subset=exec(b,{{"op","import"},{"backup",exec(a,{{"op","export"},{"config",true},{"owner",id}}).at("backup")}});
     CHECK(subset.at("setupCount")==0 && subset.at("importedAccounts")==Json::array({id}));

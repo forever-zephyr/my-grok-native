@@ -584,7 +584,13 @@ class MainActivity : ComponentActivity() {
             text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
             confirmButton = { TextButton(vm::cancel) { Text("取消同步") } })
     }
-    if (vm.exportScope == "syncHistory") {
+    if (vm.exportScope == "confirmImport") {
+        AlertDialog(onDismissRequest = { vm.exportScope = "" },
+            title = { Text("继续导入？") },
+            text = { Text("导入后可能切换账号或离开当前对话。文字草稿会保留，未发送的附件和已选工具可能被清空。") },
+            confirmButton = { TextButton({ vm.exportScope = "import" }, enabled = idle) { Text("继续导入") } },
+            dismissButton = { TextButton({ vm.exportScope = "" }) { Text("取消") } })
+    } else if (vm.exportScope == "syncHistory") {
         AlertDialog(onDismissRequest = { vm.exportScope = "" }, title = { Text("同步到「${active?.optString("name")}」？") },
             text = { Text("在 ChatGPT 的设置 → 数据控制中导出数据，选择下载的 ZIP 或对话 JSON。请核对来源账号。\n\n只向本机追加当前分支的文字问答，不上传文件。重复内容会跳过，冲突另存。本地历史未加密，续聊时会发送所选上下文。") },
             confirmButton = { TextButton({
@@ -863,7 +869,12 @@ class MainActivity : ComponentActivity() {
                     "globalSearch" -> GlobalSearch(vm, idle)
                     "importReview" -> ImportReviewPanel(vm, idle)
                     "accounts" -> {
-                        Text("账号与备份",style=MaterialTheme.typography.headlineSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("账号与备份", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                            FilledTonalButton({
+                                vm.exportScope = if (vm.hasPendingExtras) "confirmImport" else "import"
+                            }, enabled = idle) { Text("导入备份") }
+                        }
                         if (vm.importReview != null) FilledTonalButton(
                             { vm.panel = "importReview" }, enabled = idle
                         ) { Text("查看上次导入") }
@@ -882,8 +893,7 @@ class MainActivity : ComponentActivity() {
                         AccountList(vm, idle)
                         Text("支持 Native JSON 和旧版 My Grok ZIP。保留问答版本，可选恢复旧附件。",style=MaterialTheme.typography.bodySmall)
                         Text("完整备份含对话，导入会追加账号。配置文件仅按 ID 合并账号设置。两者均排除密钥，可加密。",style=MaterialTheme.typography.bodySmall)
-                        Row {
-                            TextButton({vm.exportScope="import"},enabled=idle){Text("导入备份")}
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
                             TextButton({vm.exportScope="account"},enabled=idle && active!=null){Text("导出此账号")}
                             TextButton({vm.exportScope="all"},enabled=idle && active!=null){Text("导出全部")}
                         }

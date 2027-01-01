@@ -257,6 +257,14 @@ class ClientTest {
         }
         val currentName = ui.runOnIdle { client.current!!.getString("name") }
         ui.onNodeWithText(currentName).performClick()
+        ui.onNodeWithText("导入备份").performScrollTo().performClick()
+        ui.onNodeWithText("继续导入？").assertExists()
+        ui.onNodeWithText("取消").performClick()
+        ui.runOnIdle {
+            Assert.assertEquals("", client.exportScope)
+            Assert.assertTrue("web_search" in client.tools)
+            Assert.assertEquals("private-draft", client.draft)
+        }
         val search = ui.onNodeWithText("搜索账号、分组、备注、模型或连接方式")
         search.performScrollTo().performTextInput("no-match")
         ui.onNodeWithText("没有匹配的账号").assertExists()
@@ -620,7 +628,8 @@ class ClientTest {
         val current = ui.runOnIdle { client.current!!.getString("name") }
         val field = ui.onNodeWithText("搜索账号、分组、备注、模型或连接方式")
         ui.onNodeWithText("Mobile").performScrollTo().performClick()
-        field.performScrollTo().performClick().performTextReplacement("  eXtra   PINNED  ").performImeAction()
+        field.performScrollTo().performClick().performTextReplacement("  eXtra   PINNED  ")
+        field.performImeAction()
         ui.onNodeWithText("全部 1").assertExists()
         ui.onNodeWithText("待设置 1").performScrollTo().performClick()
         ui.onNodeWithText("★ Extra").assertExists()
@@ -629,7 +638,8 @@ class ClientTest {
         ui.onNodeWithText("清空筛选").performScrollTo().performClick()
         // Reset clears the group, query and status together. A web record is usable without an API model.
         ui.onNodeWithText("★ Extra").assertExists()
-        field.performScrollTo().performClick().performTextReplacement("官网 手动记录").performImeAction()
+        field.performScrollTo().performClick().performTextReplacement("官网 手动记录")
+        field.performImeAction()
         ui.onNodeWithText("可使用 1").performScrollTo().performClick()
         ui.onNodeWithText("当前 · $current").performScrollTo().performClick()
         ui.runOnIdle { Assert.assertEquals("", client.panel) }
@@ -685,20 +695,23 @@ class ClientTest {
             client.panel = "models"
         }
         val field = ui.onNodeWithText("搜索或输入模型 ID")
-        field.performScrollTo().performClick().performTextReplacement("qa-catalog-").performImeAction()
+        field.performScrollTo().performClick().performTextReplacement("qa-catalog-")
+        field.performImeAction()
         ui.onNodeWithText("显示 24 / 27 个模型").assertExists()
         ui.onNodeWithText("Demo Vision").assertDoesNotExist()
         ui.onNodeWithText("显示更多模型（还剩 3）").performScrollTo().performClick()
         ui.onNodeWithText("显示 27 / 27 个模型").assertExists()
         ui.onNodeWithText("Demo Vision").performScrollTo().assertIsDisplayed()
-        field.performScrollTo().performClick().performTextReplacement("VISION qa-catalog").performImeAction()
+        field.performScrollTo().performClick().performTextReplacement("VISION qa-catalog")
+        field.performImeAction()
         ui.onNodeWithText("显示 1 / 1 个模型").assertExists()
         ui.onNodeWithText("qa-catalog-27").assertExists()
         ui.onNodeWithText("使用输入的 ID").assertIsNotEnabled()
         ui.onNodeWithText("只看收藏").performScrollTo().performClick()
         ui.onNodeWithText("没有匹配的收藏模型").assertExists()
         ui.onNodeWithText("清空筛选").performScrollTo().performClick()
-        field.performScrollTo().performClick().performTextReplacement("qa-catalog-").performImeAction()
+        field.performScrollTo().performClick().performTextReplacement("qa-catalog-")
+        field.performImeAction()
         ui.onNodeWithText("显示 24 / 27 个模型").assertExists()
         ui.runOnIdle { client.view(previous.first, previous.second) }
         ui.waitUntil(15000) {
