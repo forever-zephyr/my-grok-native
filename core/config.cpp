@@ -3,11 +3,7 @@
 #include <mbedtls/sha256.h>
 
 namespace native::detail {
-namespace {
-Text kind(Db& d,const Text& id){
-    return chatGPT(d,id)?"chatgpt":webProfile(d,id)?"web":localProfile(d,id)?"local":"api";
-}
-Text digest(const Text& value){
+Text contentDigest(const Text& value){
     unsigned char bytes[32];
     require(mbedtls_sha256(reinterpret_cast<const unsigned char*>(value.data()),value.size(),bytes,0)==0);
     Text hash;
@@ -16,6 +12,10 @@ Text digest(const Text& value){
         hash+="0123456789abcdef"[byte&15];
     }
     return hash;
+}
+namespace {
+Text kind(Db& d,const Text& id){
+    return chatGPT(d,id)?"chatgpt":webProfile(d,id)?"web":localProfile(d,id)?"local":"api";
 }
 Json envelope(Json accounts){
     require(accounts.is_object() && accounts.size()<=256,"最多同步 256 个账号");
@@ -34,12 +34,8 @@ void store(Db& d,const Json& file){
         require(type=="api" || type=="chatgpt" || type=="local" || type=="web");
         require(type!="web" || (p.proxy.empty() && p.model=="grok-web"));
         require(type!="local" || p.proxy.empty());
-        require(!Query(d,"SELECT 1 FROM profiles WHERE name=? AND id<>?",{p.name,id}).next(),
-                "不同账号名称相同，请先在其中一台设备重命名");
-        Query old(d,"SELECT proxy,secret IS NOT NULL OR EXISTS(SELECT 1 FROM chatgpt_profiles WHERE owner=? AND session IS NOT NULL) FROM profiles WHERE id=?",{id,id});
-        if(old.next()){
-            require(kind(d,id)==type,"配置账号类型冲突");
-            require(p.proxy==old.get(0) || old.get(1)=="0","已登录账号的代理有变化，请核对后在本机修改代理或退出该账号");
+        if(auto issue=configurationConflict(d,id,p,type)) throw Error{issue};
+        if(Query(d,"SELECT 1 FROM profiles WHERE id=?",{id}).next()){
             Query(d,"UPDATE profiles SET name=?,model=?,proxy=? WHERE id=?",{p.name,p.model,p.proxy,id}).next();
         }else{
             Query(d,"INSERT INTO profiles(id,name,model,proxy) VALUES(?,?,?,?)",{id,p.name,p.model,p.proxy}).next();
@@ -65,11 +61,6 @@ void tables(Db& d){
     d.exec("CREATE TABLE IF NOT EXISTS sync_base(target TEXT PRIMARY KEY,hashes TEXT NOT NULL);"
            "CREATE TABLE IF NOT EXISTS config_previous(slot INTEGER PRIMARY KEY CHECK(slot=1),data TEXT NOT NULL);");
 }
-void validate(const Json& file){
-    Db scratch(":memory:");
-    store(scratch,file);
-    require(configuration(scratch)==file,"配置包含无效字段或非标准格式");
-}
 void change(Db& d,const Json& before,const Json& target){
     if(before==target) return;
     tables(d);
@@ -82,6 +73,21 @@ Json response(Db& d,const Json& j,const Text& summary){
     result["summary"]=summary;
     return result;
 }
+}
+const char* configurationConflict(Db& d,const Text& id,const Profile& p,const Text& type){
+    if(Query(d,"SELECT 1 FROM profiles WHERE name=? AND id<>?",{p.name,id}).next())
+        return "不同账号名称相同，请先在其中一台设备重命名";
+    Query old(d,"SELECT proxy,secret IS NOT NULL OR EXISTS(SELECT 1 FROM chatgpt_profiles WHERE owner=? AND session IS NOT NULL) FROM profiles WHERE id=?",{id,id});
+    if(old.next()){
+        if(kind(d,id)!=type) return "配置账号类型冲突";
+        if(p.proxy!=old.get(0) && old.get(1)!="0") return "已登录账号的代理有变化，请核对后在本机修改代理或退出该账号";
+    }
+    return nullptr;
+}
+void validateConfiguration(const Json& file){
+    Db scratch(":memory:");
+    store(scratch,file);
+    require(configuration(scratch)==file,"配置包含无效字段或非标准格式");
 }
 Json configuration(Db& d,const Text& owner){
     Json entries=Json::object();
@@ -97,11 +103,11 @@ Json configuration(Db& d,const Text& owner){
     return envelope(std::move(entries));
 }
 void applyConfiguration(Db& d,const Json& file){
-    validate(file);
+    validateConfiguration(file);
     require(!file.at("accounts").empty(),"配置中没有账号");
     auto before=configuration(d),merged=before;
     merged["accounts"].update(file.at("accounts"));
-    require(merged.at("accounts").size()<=256);
+    require(merged.at("accounts").size()<=256,"合并后账号超过 256 个，请减少选择");
     change(d,before,merged);
 }
 static Json synchronize(Db& d,const Json& j,const std::atomic_bool& cancel){
@@ -119,11 +125,11 @@ static Json synchronize(Db& d,const Json& j,const std::atomic_bool& cancel){
     require(action=="check" || action=="sync" || action=="push" || action=="pull" || action=="both");
     auto password=field(j,"password",256);
     require(password.size()>=12 && password.find_first_of("\r\n")==Text::npos,"同步密码需 12 至 256 个 UTF-8 字节");
-    auto target=digest(field(j,"url",2048)+"\n"+field(j,"user",256,true));
+    auto target=contentDigest(field(j,"url",2048)+"\n"+field(j,"user",256,true));
     auto get=davRequest(j,cancel);
     bool exists=get.status==200;
     auto remote=exists?decryptBackup(parse(get.body),password):envelope(Json::object());
-    validate(remote);
+    validateConfiguration(remote);
     if(action=="check") return response(d,j,exists?"连接和解密成功":"服务器返回 404，请确认父目录存在。首次同步将尝试新建文件");
     require(exists || action!="pull","远端未找到配置文件");
     // Acquire the writer lock only after download. A rejected conditional PUT
@@ -144,8 +150,8 @@ static Json synchronize(Db& d,const Json& j,const std::atomic_bool& cancel){
         if(row==local.at(id) || action=="push") continue;
         if(action=="pull"){merged[id]=row;continue;}
         const auto base=hashes.value(id,"");
-        if(base==digest(row.dump())) continue;
-        if(base==digest(local.at(id).dump())){merged[id]=row;continue;}
+        if(base==contentDigest(row.dump())) continue;
+        if(base==contentDigest(local.at(id).dump())){merged[id]=row;continue;}
         require(action=="both","两端修改了同一账号。请选择上传（本机优先）、下载（远端优先）或保留两份");
         auto copy=row;
         auto name=field(row,"name",96);
@@ -159,7 +165,7 @@ static Json synchronize(Db& d,const Json& j,const std::atomic_bool& cancel){
         merged[newId]=std::move(copy);
     }
     auto file=envelope(std::move(merged));
-    validate(file);
+    validateConfiguration(file);
     if(action!="push") change(d,before,file);
     auto out=response(d,j,action=="pull"?"已下载配置，保留本机独有账号":action=="push"?"已上传配置，保留远端独有账号":"配置同步完成，未传输对话和密钥");
     require(!cancel,"已取消同步");
@@ -168,7 +174,7 @@ static Json synchronize(Db& d,const Json& j,const std::atomic_bool& cancel){
     require(!common.empty(),"没有可同步的配置");
     Json next=Json::object();
     for(const auto& [id,row]:common.items()){
-        if(action!="push" || local.contains(id)) next[id]=digest(row.dump());
+        if(action!="push" || local.contains(id)) next[id]=contentDigest(row.dump());
     }
     Query(d,"INSERT OR REPLACE INTO sync_base(target,hashes) VALUES(?,?)",{target,next.dump()}).next();
     if(upload){
@@ -186,7 +192,7 @@ Json syncConfiguration(Db& d,Json j,const std::atomic_bool& cancel,const Vault& 
     }
     if(j.value("action","")=="undo") return synchronize(d,j,cancel);
     auto url=field(j,"url",2048),user=field(j,"user",256,true);
-    auto binding="dav/"+digest(url+"\n"+user);
+    auto binding="dav/"+contentDigest(url+"\n"+user);
     if(j.value("reuse",false)){
         Query saved(d,"SELECT secret FROM dav_settings WHERE slot=1 AND url=? AND user=?",{url,user});
         require(saved.next(),"地址或用户名已更改，请重新输入密码");

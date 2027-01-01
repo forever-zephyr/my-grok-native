@@ -4,6 +4,7 @@
 #include "inputs.hpp"
 #include "accounts.hpp"
 #include "versions.hpp"
+#include "import_review.hpp"
 #include "context.hpp"
 #include "folders.hpp"
 #include <set>
@@ -75,25 +76,19 @@ const Json& array(const Json& j,const char* name) {
     require(a.is_array());
     return a;
 }
-Text restore(Db& d,const Json& file,ImportStats& stats,std::vector<Text>& imported) {
+Text restore(Db& d,const Json& file,ImportStats& stats,std::vector<Text>& imported,const std::atomic_bool& cancel) {
     require(file.size()==3 && file.at("format")=="my-grok-native" && file.at("version")==1,"无法识别备份版本");
     Text first;
     auto& profiles=array(file,"accounts");
     require(!profiles.empty(),"备份里没有账号");
     require(profiles.size()<=256,"单次最多导入 256 个账号");
     for(auto& p:profiles) {
+        require(!cancel,"导入已取消");
         require(p.size()==4+size_t(p.contains("chatgpt"))+size_t(p.contains("local"))+size_t(p.contains("web"))+size_t(p.contains("favorites"))+size_t(p.contains("context"))+size_t(p.contains("folders"))+size_t(p.contains("follow"))+size_t(p.contains("preferences")));
         Profile profile(p);
-        auto original=profile.name;
-        int suffix=1;
-        while(Query(d,"SELECT 1 FROM profiles WHERE name=?",{profile.name}).next()) {
-            auto tail=" ("+std::to_string(++suffix)+")";
-            while(original.size()+tail.size()>96) {
-                do {original.pop_back();} while(!original.empty() && (static_cast<unsigned char>(original.back())&0xc0)==0x80);
-                if(!original.empty() && static_cast<unsigned char>(original.back())>=0xc0) original.pop_back();
-            }
-            profile.name=original+tail;
-        }
+        profile.name=availableBackupName(profile.name,[&](const Text& name){
+            return Query(d,"SELECT 1 FROM profiles WHERE name=?",{name}).next();
+        });
         auto id=addProfile(d,profile);
         imported.push_back(id);
         if(p.contains("chatgpt")){
@@ -141,6 +136,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats,std::vector<Text>& import
             if(c.contains("context")) ChatContext::from(c.at("context"),true).save(d,id,chat);
             if(c.value("pinned",false)) Query(d,"INSERT INTO pinned_chats(chat) VALUES(?)",{chat}).next();
             for(auto& t:array(c,"turns")){
+                require(!cancel,"导入已取消");
                 require(t.size()==2+size_t(t.contains("info"))+size_t(t.contains("versions"))+size_t(t.contains("marks")));
                 auto turn=addTurn(d,chat,field(t,"q",65536),field(t,"a",1024*1024),checkedInfo(t.value("info",Json::object())));
                 restoreVersions(d,turn,t,stats);
@@ -262,24 +258,16 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         Json j;
         ImportStats stats;
         std::vector<Text> imported;
-        stats.originals=command.rfind("MEDIA!\n",0)==0;
-        if(stats.originals || command.rfind("IMPORT\n",0)==0 || command.rfind("LOCKED\n",0)==0) {
-            Text password;
-            size_t offset=7;
-            if(stats.originals || command[0]=='L'){
-                auto end=command.find('\n',offset);
-                require(end!=Text::npos && end-offset<=256);
-                password=command.substr(offset,end-offset);
-                offset=end+1;
-            }
-            require(command.size()-offset<=MaxFile);
-            const auto bytes=command.substr(offset);
-            bool legacy=bytes.rfind("PK",0)==0;
-            auto file=legacy?legacyBackup(bytes,stats):parse(bytes);
-            if(file.value("format","")=="my-grok-encrypted") file=decryptBackup(file,password);
-            else {
-                require(password.empty(),"普通备份无需密码，请清空密码再导入");
-                if(!legacy) stats.originals=false;
+        ImportRequest request;
+        if(command.rfind("IMPORT\n",0)==0 || command.rfind("LOCKED\n",0)==0 || command.rfind("MEDIA!\n",0)==0 ||
+           command.rfind("REVIEW\n",0)==0 || command.rfind("APPLY!\n",0)==0){
+            auto file=request.decode(command,stats);
+            if(request.review){
+                require(file.dump().size()<=MaxFile);
+                d.exec("BEGIN");
+                auto report=request.preview(d,file,stats,cancel);
+                d.exec("COMMIT");
+                return report;
             }
             j={{"op","import"},{"backup",std::move(file)}};
         } else j=parse(command);
@@ -565,16 +553,21 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
             } else if(op=="import") {
                 require(j.at("backup").dump().size()<=MaxFile);
+                if(request.apply) request.select(d,j.at("backup"),stats,cancel);
                 if(j.at("backup").value("format","")=="my-grok-config"){
                     applyConfiguration(d,j.at("backup"));
                     const auto& entries=j.at("backup").at("accounts");
                     for(auto it=entries.begin();it!=entries.end();++it) imported.push_back(it.key());
-                    auto result=snapshot(d,"","",0);
+                    // A settings merge should not close an open conversation or drop its unsent attachments.
+                    const bool retain=request.apply && request.options.contains("returnOwner");
+                    auto result=retain?snapshot(d,field(request.options,"returnOwner",32),field(request.options,"returnChat",32),0):
+                                       snapshot(d,"","",0);
                     reportImport(result,imported,"config","配置已按账号 ID 合并，保留对话和本机凭据。请核对导入的提示词。");
+                    require(!cancel,"导入已取消");
                     d.exec("COMMIT");
                     return result;
                 }
-                owner=restore(d,j.at("backup"),stats,imported); chat.clear();
+                owner=restore(d,j.at("backup"),stats,imported,cancel); chat.clear();
             } else if(op=="organize") {
                 organize(d,owner,j);
                 page=0;
@@ -634,7 +627,10 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                                   snapshot(d,owner,chat,0);
         if(op=="deleteTurn" && result.at("turns").empty() && !j.value("before","").empty())
             result=snapshot(d,owner,chat,page,j.value("search",""));
-        if(op=="import") reportImport(result,imported,"backup",stats.summary());
+        if(op=="import"){
+            require(!cancel,"导入已取消");
+            reportImport(result,imported,"backup",stats.summary());
+        }
         if(!warning.empty()) result["warning"]=warning;
         if(cleanupFailed) result["warning"]="对话已保存，临时文档删除失败，请在官方文件管理中核对";
         d.exec("COMMIT");

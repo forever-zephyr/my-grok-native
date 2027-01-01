@@ -632,7 +632,9 @@ void writeBackup(const fs::path& file,const Buffer& contents){
         DeleteFileW(temp.c_str());throw Error{"无法保存文件，原文件已保留"};
     }
 }
-void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
+#include "import_review.hpp"
+
+void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={},std::unique_ptr<BackupSource> source={}){
     if(busy) return;
     stopSpeech();
     KillTimer(win,4);
@@ -653,9 +655,11 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
     }
     if(operation=="models") set(ModelList,"停止");
     if(operation=="probe"){clearPreviewModels();set(Fetch,"停止测试");}
-    set(Status,operation=="syncHistory"?"正在读取 ChatGPT 历史…":operation=="loginGPT"?"正在准备 ChatGPT 授权…":"正在处理…");layout();
+    set(Status,operation=="reviewImport"?"正在预览文件，尚未导入…":operation=="import"?"正在核对文件并导入所选账号…":
+        operation=="syncHistory"?"正在读取 ChatGPT 历史…":operation=="loginGPT"?"正在准备 ChatGPT 授权…":"正在处理…");layout();
     SetTimer(win,1,65,nullptr);
-    worker=std::thread([cmd=std::move(cmd),file,draft=std::move(draft),prior=std::move(draftWrite),paths=std::move(paths)]() mutable {
+    worker=std::thread([cmd=std::move(cmd),file,draft=std::move(draft),prior=std::move(draftWrite),
+                        paths=std::move(paths),source=std::move(source)]() mutable {
         try{
             bool saved=!prior.valid() || prior.get();
             if(!draft.is_null()) saved=persistDraft(draft);
@@ -710,18 +714,14 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={}){
                     throw Error{"请使用非空 UTF-8 账号清单"};
                 cmd["text"]=std::move(bytes);
             }
-            Text raw=cmd.dump();
-            if(operation=="import"){
-                if(fs::file_size(file)>MaxFile) throw Error{"文件超过 16 MiB"};
-                std::ifstream input(file,std::ios::binary);
-                Text bytes(MaxFile+1,'\0');
-                input.read(bytes.data(),std::streamsize(bytes.size()));
-                if(!input.eof() || input.bad()) throw Error{"无法读取备份"};
-                bytes.resize(size_t(input.gcount()));
-                auto password=from(cmd,"password");
-                raw=(cmd.value("originals",false)?"MEDIA!\n"+password+"\n":
-                     password.empty()?"IMPORT\n":"LOCKED\n"+password+"\n")+bytes;
+            if(operation=="reviewImport" || operation=="import"){
+                if(!source) throw Error{"请重新选择文件并预览"};
+                completed=source->read(operation=="import");
+                if(operation=="reviewImport" && !completed.contains("error")) reviewedSource=std::move(source);
+                PostMessageW(win,Finished,0,0);
+                return;
             }
+            Text raw=cmd.dump();
             static const std::vector<Text> empty;
             Transport transport=https;
             if(smoke) transport=[](const Request& req,const Sink& sink,const std::atomic_bool&){
@@ -753,6 +753,7 @@ void showIndex(const Json& index);
 void action(int id,int code);
 void finish(){
     worker.join();busy=false;KillTimer(win,1);
+    auto source=std::move(reviewedSource);
     loginLink.clear();queuedLoginLink.clear();
     POINT scroll{};
     const bool keepScroll=(operation=="send" && !following) || operation=="mark" || operation=="preferences";
@@ -809,6 +810,29 @@ void finish(){
         layout();
         set(Status,operation=="clearUsage"?"已清空当前账号的本机统计":"仅统计本机成功保存的回复");
         showUsage(report);
+        return;
+    }else if(operation=="reviewImport"){
+        auto report=std::move(completed);
+        completed=Json::object();
+        layout();
+        if(!source || !report.contains("receipt") || !report.contains("items")){
+            set(Status,"预览无效，请重新选择文件");return;
+        }
+        set(Status,"请核对待导入的账号，取消不会修改账号或对话");
+        ImportReview review{report,*source};
+        auto result=review.open();
+        if(result==IDOK && !review.selection.empty()){
+            source->options["selection"]=std::move(review.selection);
+            source->options["receipt"]=std::move(report.at("receipt"));
+            if(report.at("importKind")=="config" && !from(state,"owner").empty() && !from(state,"chat").empty()){
+                source->options["returnOwner"]=state.at("owner");
+                source->options["returnChat"]=state.at("chat");
+            }
+            begin({{"op","import"}},{},{},std::move(source));
+        }else{
+            set(Status,result==IDCANCEL?"已取消导入，账号与对话未更改":"无法显示预览，未导入任何账号");
+            SetFocus(controls[Import]);
+        }
         return;
     }else if(operation=="previewAccounts" || operation=="previewProxy"){
         auto report=std::move(completed);
@@ -881,7 +905,7 @@ void finish(){
             MessageBoxW(win,wide(from(state,"summary")).c_str(),L"WebDAV",MB_ICONINFORMATION);
         if(operation=="syncHistory" && state.contains("summary") && !smoke)
             MessageBoxW(win,wide(from(state,"summary")).c_str(),L"历史同步完成",MB_ICONINFORMATION);
-        if(state.contains("warning")) MessageBoxW(win,wide(from(state,"warning")).c_str(),L"My Grok",MB_ICONWARNING);
+        if(state.contains("warning") && !smoke) MessageBoxW(win,wide(from(state,"warning")).c_str(),L"My Grok",MB_ICONWARNING);
         SetFocus(controls[Draft]);
     }
     completed.clear();layout();
@@ -1059,6 +1083,7 @@ struct BackupPrompt {
     Text password;
     bool originals=false;
     bool config=false;
+    ~BackupPrompt(){wipeImportText(password);}
 };
 INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     if(message==WM_INITDIALOG){
@@ -1074,6 +1099,9 @@ INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
         }
         if(!request.save){
             for(int id:{503,504}) ShowWindow(GetDlgItem(dialog,id),SW_HIDE);
+            SetWindowTextW(dialog,L"预览备份或配置");
+            SetDlgItemTextW(dialog,501,L"加密文件请填写密码，普通 JSON 或旧版 ZIP 请留空。预览后可选择要导入的账号。");
+            SetDlgItemTextW(dialog,IDOK,L"预览");
             SetDlgItemTextW(dialog,505,L"恢复附件原件（最多 8 MiB，明文存于本机）");
         }
         return TRUE;
@@ -1085,6 +1113,7 @@ INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     wchar_t first[257]{},second[257]{};
     GetDlgItemTextW(dialog,502,first,257);GetDlgItemTextW(dialog,504,second,257);
     request.originals=IsDlgButtonChecked(dialog,505)==BST_CHECKED;
+    wipeImportText(request.password);
     request.password=utf8(first);
     bool mismatch=request.save && wcscmp(first,second)!=0;
     bool invalid=first[0] && (request.password.size()<12 || request.password.size()>256);
@@ -2055,11 +2084,18 @@ void action(int id,int code){
             begin(std::move(cmd));
         break;
     }
-    case Import:case Export:{
-        bool save=id==Export;
-        if(!save && !confirm(L"配置文件按 ID 更新账号设置，完整备份追加账号。请确认文件来源并核对代理。继续？")) break;
+    case Import:{
+        auto file=choose(false);
+        if(file.empty()) break;
+        BackupPrompt prompt{false,{}};
+        if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(500),win,passwordDialog,(LPARAM)&prompt)!=IDOK) break;
+        auto source=std::make_unique<BackupSource>(std::move(file),prompt.password,prompt.originals);
+        begin({{"op","reviewImport"}},{},{},std::move(source));
+        break;
+    }
+    case Export:{
         int scope=1;
-        if(save){
+        {
             HMENU choices=CreatePopupMenu();
             AppendMenuW(choices,MF_STRING,5,L"仅配置 · 全部账号");
             AppendMenuW(choices,MF_STRING,1,L"全部账号与对话");
@@ -2079,10 +2115,10 @@ void action(int id,int code){
             if(!file.empty()) begin({{"op","transcript"},{"owner",owner},{"chat",chat}},file);
             break;
         }
-        BackupPrompt prompt{save,{},false,scope==5};
+        BackupPrompt prompt{true,{},false,scope==5};
         if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(500),win,passwordDialog,(LPARAM)&prompt)!=IDOK) break;
-        auto file=choose(save);
-        if(!file.empty()) begin({{"op",save?"export":"import"},{"config",scope==5},{"owner",scope>=2 && scope<5?owner:""},{"chat",scope==3?chat:""},
+        auto file=choose(true);
+        if(!file.empty()) begin({{"op","export"},{"config",scope==5},{"owner",scope>=2 && scope<5?owner:""},{"chat",scope==3?chat:""},
                                  {"password",prompt.password},{"originals",prompt.originals}},file);
         break;
     }
@@ -2539,6 +2575,24 @@ int launch(HINSTANCE instance,int show){
         begin({{"op","globalSearch"},{"query","offline question"}});
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && isWeb() && state.contains("target") && !from(state,"webLink").empty();
+        // Use the same file, dialog and two worker passes as the normal import flow.
+        const auto priorCount=state.at("accounts").size();
+        fs::path sampleBackup=Wide(db)+L".review.json";
+        writeBackup(sampleBackup,Text(R"FILE({"format":"my-grok-native","version":1,"accounts":[
+            {"name":"Legacy","model":"fast","proxy":"","chats":[]},
+            {"name":"Selected only","model":"fast","proxy":"","chats":[]}]})FILE"));
+        for(bool cancel:{true,false}){
+            Text password;
+            auto source=std::make_unique<BackupSource>(sampleBackup,password,false);
+            source->cancelProbe=cancel;
+            begin({{"op","reviewImport"}},{},{},std::move(source));
+            while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+            auto view=run(path,R"({"op":"view"})",protect,{},stop);
+            saved=saved && !reviewedSource && view.at("accounts").size()==priorCount+(cancel?0:1);
+            if(cancel) saved=saved && value(Status).find("已取消导入")==0 && isWeb();
+            else saved=saved && from(current(),"name")=="Selected only" && state.at("importedAccounts").size()==1;
+        }
+        DeleteFileW(sampleBackup.c_str());
         auto data=run(path,R"({"op":"export"})",protect,{},stop);
         DeleteFileW(db);
         DestroyWindow(win);DeleteObject(font);

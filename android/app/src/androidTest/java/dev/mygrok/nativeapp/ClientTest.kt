@@ -258,7 +258,7 @@ class ClientTest {
         val currentName = ui.runOnIdle { client.current!!.getString("name") }
         ui.onNodeWithText(currentName).performClick()
         ui.onNodeWithText("导入备份").performScrollTo().performClick()
-        ui.onNodeWithText("继续导入？").assertExists()
+        ui.onNodeWithText("选择文件并预览").assertIsEnabled()
         ui.onNodeWithText("取消").performClick()
         ui.runOnIdle {
             Assert.assertEquals("", client.exportScope)
@@ -591,14 +591,76 @@ class ClientTest {
 
     private fun checkImportReview(client: Client) {
         val file = ui.activity.cacheDir.resolve("review-test.json")
+        fun preview() {
+            ui.runOnIdle { client.execute(command("import"), android.net.Uri.fromFile(file)) }
+            ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "importPreview" }
+        }
         try {
-            file.writeText("""{"format":"my-grok-native","version":1,"accounts":[
+            val (owner, chat, count) = ui.runOnIdle { Triple(client.owner, client.chat, client.accounts.size) }
+            val path = ui.activity.noBackupFilesDir.resolve("chat.db").path.encodeToByteArray()
+            val config = command("export", owner).put("config", true)
+            val bridge = Bridge {}
+            val data = bridge.invoke(path, config.toString().encodeToByteArray())!!
+            file.writeText(JSONObject(data.decodeToString()).getJSONObject("backup").toString())
+            preview()
+            ui.onNodeWithText("合并配置预览").assertExists()
+            ui.onNodeWithText("确认合并").performScrollTo().performClick()
+            ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "importReview" }
+            ui.onNodeWithText("配置已合并").assertExists()
+            ui.onNodeWithText("完成").performScrollTo().performClick()
+            ui.runOnIdle {
+                Assert.assertEquals(owner, client.owner)
+                Assert.assertTrue(chat.isNotEmpty())
+                Assert.assertEquals(chat, client.chat)
+                Assert.assertEquals(count, client.accounts.size)
+                client.files = listOf(Pick("pending.txt", "keep".encodeToByteArray()))
+            }
+            val backup = """{"format":"my-grok-native","version":1,"accounts":[
                 {"web":true,"name":"Review Web","model":"grok-web","proxy":"","chats":[]},
                 {"name":"Review API","model":"grok-4.7","proxy":"","chats":[]},
-                {"chatgpt":true,"name":"Review ChatGPT","model":"test","proxy":"","chats":[]}
-            ]}""")
-            ui.runOnIdle { client.execute(command("import"), android.net.Uri.fromFile(file)) }
+                {"chatgpt":true,"name":"Review ChatGPT","model":"test","proxy":"","chats":[]},
+                {"name":"Extra","model":"test","proxy":"","chats":[]}
+            ]}"""
+            file.writeText(backup)
+            preview()
+            ui.onNodeWithText("追加备份预览").assertExists()
+            ui.onNodeWithText("已选 4 个账号 · 0 个对话").assertExists()
+            ui.onNodeWithText("未发送的附件", substring = true).assertExists()
+            ui.onNodeWithText("取消导入").performScrollTo().performClick()
+            ui.runOnIdle {
+                Assert.assertEquals(count, client.accounts.size)
+                Assert.assertEquals("pending.txt", client.files.single().name)
+                Assert.assertNull(client.importPreview)
+            }
+            preview()
+            file.writeText(backup.replace("Review Web", "Changed Web"))
+            ui.onNodeWithText("确认追加").performScrollTo().performClick()
+            ui.waitUntil(15000) { client.busy.isEmpty() && client.error.isNotEmpty() }
+            ui.onNodeWithText("文件或本机配置已变化", substring = true).assertExists()
+            ui.onNodeWithText("知道了").performClick()
+            ui.runOnIdle {
+                Assert.assertEquals(count, client.accounts.size)
+                Assert.assertNull(client.importPreview)
+                Assert.assertEquals("pending.txt", client.files.single().name)
+            }
+            file.writeText(backup)
+            preview()
+            ui.onNodeWithText("清空").performScrollTo().performClick()
+            ui.onNodeWithText("确认追加").assertIsNotEnabled()
+            val search = ui.onNodeWithText("搜索账号、模型或类型")
+            search.performScrollTo().performTextReplacement("grok-4.7")
+            ui.onNodeWithText("Review API").performScrollTo().performClick()
+            ui.onNodeWithText("已选 1 个账号 · 0 个对话").assertExists()
+            ui.onNodeWithText("仅新增").performScrollTo().performClick()
+            ui.onNodeWithText("已选 3 个账号 · 0 个对话").assertExists()
+            ui.onNodeWithText("其中 2 个已选账号未显示", substring = true).assertExists()
+            ui.onNodeWithText("确认追加").performScrollTo().performClick()
             ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "importReview" }
+            ui.runOnIdle {
+                Assert.assertEquals(count + 3, client.accounts.size)
+                Assert.assertTrue(client.files.isEmpty())
+                Assert.assertNull(client.importPreview)
+            }
             ui.onNodeWithText("备份已追加").assertExists()
             ui.onNodeWithText("本次导入 3 个账号").assertExists()
             ui.onNodeWithText("可使用 1 · 待设置 2").assertExists()

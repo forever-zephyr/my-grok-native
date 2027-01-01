@@ -66,7 +66,15 @@ int main(){
     auto db=[&](const Text& cmd){
         return run(path,cmd,{}, {},cancelled);
     };
-    auto result=db("IMPORT\n"+fixture());
+    const auto legacy=fixture();
+    Json options={{"password",""},{"originals",false}};
+    auto review=db("REVIEW\n"+options.dump()+"\n"+legacy);
+    CHECK(review.at("importKind")=="backup" && review.at("items").size()==1);
+    CHECK(review.at("items")[0].at("chats")==1 && review.at("items")[0].at("turns")==1);
+    CHECK(review.dump().find("我的提问")==Text::npos && db(R"({"op":"view"})").at("accounts").empty());
+    options["receipt"]=review.at("receipt");
+    options["selection"]=Json::array({0});
+    auto result=db("APPLY!\n"+options.dump()+"\n"+legacy);
     CHECK(!result.contains("error"));
     CHECK(result.at("accounts").size()==1 && !result["accounts"][0].at("ready").get<bool>());
     CHECK(result["chats"][0]["pinned"]==true);

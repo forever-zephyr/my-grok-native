@@ -168,6 +168,30 @@ class Client(app: Application) : AndroidViewModel(app) {
     var panel by mutableStateOf("")
     internal var importReview by mutableStateOf<ImportReview?>(null)
         private set
+    internal var importPreview by mutableStateOf<JSONObject?>(null)
+        private set
+    // Keep the picker grant and backup password only for this pending confirmation.
+    private class ImportSource(val uri: Uri, val password: String, val originals: Boolean, val back: String)
+    private var importSource: ImportSource? = null
+    private fun clearImportPreview() {
+        importSource = null
+        importPreview = null
+    }
+    internal fun cancelImportPreview() {
+        panel = importSource?.back.orEmpty()
+        clearImportPreview()
+    }
+    internal fun confirmImport(selection: List<Int>) {
+        val source = importSource ?: return
+        val report = importPreview ?: return
+        if (busy.isNotEmpty() || panel != "importPreview" || selection.isEmpty()) return
+        val task = command("applyImport").put("password", source.password).put("originals", source.originals)
+            .put("receipt", report.getString("receipt")).put("selection", JSONArray(selection))
+        if (report.getString("importKind") == "config" && owner.isNotEmpty() && chat.isNotEmpty()) {
+            task.put("returnOwner", owner).put("returnChat", chat)
+        }
+        execute(task, source.uri)
+    }
     private var editingImport = false
     internal fun setupImportedAccount(account: JSONObject) {
         if (account.optString("id") !in (importReview?.ids ?: return) || account.accountSetupReason() == null) return
@@ -179,6 +203,7 @@ class Client(app: Application) : AndroidViewModel(app) {
         editingImport = false
     }
     internal fun dismissPanel() {
+        clearImportPreview()
         editingImport = false
         panel = ""
     }
@@ -317,9 +342,11 @@ class Client(app: Application) : AndroidViewModel(app) {
 
     init { execute(command("view")) }
     override fun onCleared() {
+        clearImportPreview()
+        pendingFile = null
         flushDraft()
         reader.stop()
-        if (busy in listOf("send", "models", "probe", "loginGPT", "syncHistory", "dav", "globalSearch")) cancel()
+        if (busy in listOf("send", "models", "probe", "loginGPT", "syncHistory", "dav", "globalSearch", "import", "applyImport")) cancel()
     }
     fun cancel() {
         if (busy == "loginGPT") {
@@ -384,11 +411,17 @@ class Client(app: Application) : AndroidViewModel(app) {
                             JSONObject(checkNotNull(response).decodeToString())
                         }
                     }
-                    val bytes = if (op == "import") {
+                    val importing = op == "import" || op == "applyImport"
+                    val bytes = if (importing) {
                         val buffer = ByteArrayOutputStream()
-                        val password = cmd.optString("password")
-                        val header = if (cmd.optBoolean("originals")) "MEDIA!\n$password\n"
-                            else if (password.isEmpty()) "IMPORT\n" else "LOCKED\n$password\n"
+                        val options = JSONObject().put("password", cmd.optString("password"))
+                            .put("originals", cmd.optBoolean("originals"))
+                        if (op == "applyImport") {
+                            options.put("receipt", cmd.getString("receipt")).put("selection", cmd.getJSONArray("selection"))
+                            if (cmd.has("returnOwner")) options.put("returnOwner", cmd.getString("returnOwner"))
+                                .put("returnChat", cmd.getString("returnChat"))
+                        }
+                        val header = (if (op == "import") "REVIEW\n" else "APPLY!\n") + options.toString() + "\n"
                         buffer.write(header.encodeToByteArray())
                         checkNotNull(resolver.openInputStream(checkNotNull(uri))).use { input ->
                             val block = ByteArray(16384)
@@ -396,6 +429,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                             while (true) {
                                 val count = input.read(block)
                                 if (count < 0) break
+                                require(count > 0)
                                 total += count
                                 require(total <= 16 * 1024 * 1024)
                                 buffer.write(block, 0, count)
@@ -404,7 +438,8 @@ class Client(app: Application) : AndroidViewModel(app) {
                         buffer.toByteArray()
                     } else if (writing) ("FILE\n" + cmd.toString()).encodeToByteArray()
                     else cmd.toString().encodeToByteArray()
-                    val response = checkNotNull(bridge.invoke(path, bytes, payload))
+                    val response = try { checkNotNull(bridge.invoke(path, bytes, payload)) }
+                        finally { if (importing) bytes.fill(0) }
                     if (writing && response.firstOrNull() == 0.toByte()) {
                         checkNotNull(resolver.openOutputStream(checkNotNull(uri), "wt")).use {
                             it.write(response, 1, response.size - 1)
@@ -413,7 +448,16 @@ class Client(app: Application) : AndroidViewModel(app) {
                     } else JSONObject(response.decodeToString())
                 }
                 when {
-                    result.has("error") -> handleFailure(cmd, result)
+                    result.has("error") -> {
+                        if (op == "applyImport") cancelImportPreview()
+                        handleFailure(cmd, result)
+                    }
+                    op == "import" -> {
+                        importSource = ImportSource(checkNotNull(uri), cmd.optString("password"),
+                            cmd.optBoolean("originals"), panel)
+                        importPreview = result
+                        panel = "importPreview"
+                    }
                     op == "usage" || op == "clearUsage" -> {
                         usage = result
                         panel = "usage"
@@ -458,7 +502,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                     else -> {
                         val accountChanged = owner != result.optString("owner") ||
                             (op == "logout" && cmd.optString("owner") == owner)
-                        if (op == "batchProxy" || op == "dav" || op == "import" || accountChanged || ((op == "loginGPT" || op == "save" || op == "saveLocal") && cmd.optString("owner") == owner)) {
+                        if (op == "batchProxy" || op == "dav" || op == "applyImport" || accountChanged || ((op == "loginGPT" || op == "save" || op == "saveLocal") && cmd.optString("owner") == owner)) {
                             modelNames = JSONObject()
                             models = emptyList()
                             usage = JSONObject()
@@ -475,7 +519,8 @@ class Client(app: Application) : AndroidViewModel(app) {
                         messageIndex = JSONObject()
                         state = result
                         panel = when {
-                            op == "import" -> {
+                            op == "applyImport" -> {
+                                clearImportPreview()
                                 importReview = ImportReview(result)
                                 editingImport = false
                                 "importReview"
@@ -497,7 +542,9 @@ class Client(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                if (op == "applyImport") cancelImportPreview()
                 error = if (op == "syncHistory") "无法读取历史，请先将导出文件下载到本机"
+                    else if (op == "import" || op == "applyImport") "无法读取备份，请重新选择不超过 16 MiB 的本机文件。"
                     else if (op == "previewAccounts") "无法读取清单，请选择不超过 512 KiB 的 UTF-8 文件"
                     else "操作失败，请检查文件权限、格式和大小（最多 16 MiB）"
             } finally {
@@ -579,18 +626,17 @@ class MainActivity : ComponentActivity() {
     val attachment = rememberLauncherForActivityResult(CreateDocument("application/octet-stream"), ::handleFile)
     val transcript = rememberLauncherForActivityResult(CreateDocument("text/markdown"), ::handleFile)
     val restore = rememberLauncherForActivityResult(OpenDocument(), ::handleFile)
+    if (vm.busy == "import" || vm.busy == "applyImport") {
+        AlertDialog(onDismissRequest = {}, title = {
+            Text(if (vm.busy == "import") "正在检查备份和配置" else "正在导入所选账号")
+        }, text = { LinearProgressIndicator(Modifier.fillMaxWidth()) }, confirmButton = {})
+    }
     if (vm.busy == "syncHistory") {
         AlertDialog(onDismissRequest = {}, title = { Text("正在同步历史") },
             text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
             confirmButton = { TextButton(vm::cancel) { Text("取消同步") } })
     }
-    if (vm.exportScope == "confirmImport") {
-        AlertDialog(onDismissRequest = { vm.exportScope = "" },
-            title = { Text("继续导入？") },
-            text = { Text("导入后可能切换账号或离开当前对话。文字草稿会保留，未发送的附件和已选工具可能被清空。") },
-            confirmButton = { TextButton({ vm.exportScope = "import" }, enabled = idle) { Text("继续导入") } },
-            dismissButton = { TextButton({ vm.exportScope = "" }) { Text("取消") } })
-    } else if (vm.exportScope == "syncHistory") {
+    if (vm.exportScope == "syncHistory") {
         AlertDialog(onDismissRequest = { vm.exportScope = "" }, title = { Text("同步到「${active?.optString("name")}」？") },
             text = { Text("在 ChatGPT 的设置 → 数据控制中导出数据，选择下载的 ZIP 或对话 JSON。请核对来源账号。\n\n只向本机追加当前分支的文字问答，不上传文件。重复内容会跳过，冲突另存。本地历史未加密，续聊时会发送所选上下文。") },
             confirmButton = { TextButton({
@@ -606,8 +652,13 @@ class MainActivity : ComponentActivity() {
                 .put("originals",originals)
             val scope = vm.exportScope
             vm.exportScope = ""
-            if (importing) restore.launch(arrayOf("application/json","application/zip","application/x-zip-compressed","application/octet-stream"))
-            else export.launch("my-grok-$scope.json")
+            try {
+                if (importing) restore.launch(arrayOf("application/json","application/zip","application/x-zip-compressed","application/octet-stream"))
+                else export.launch("my-grok-$scope.json")
+            } catch (_: Exception) {
+                vm.pendingFile = null
+                vm.error = "无法打开文件选择器，请检查系统文件应用。"
+            }
         }
     }
     vm.preview?.let { key(it) { PictureDialog(vm, it) } }
@@ -867,13 +918,12 @@ class MainActivity : ComponentActivity() {
                     "batchProxy" -> BatchProxy(vm, idle)
                     "batchImport" -> BatchImport(vm, idle)
                     "globalSearch" -> GlobalSearch(vm, idle)
+                    "importPreview" -> ImportPreviewPanel(vm, idle)
                     "importReview" -> ImportReviewPanel(vm, idle)
                     "accounts" -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("账号与备份", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                            FilledTonalButton({
-                                vm.exportScope = if (vm.hasPendingExtras) "confirmImport" else "import"
-                            }, enabled = idle) { Text("导入备份") }
+                            FilledTonalButton({ vm.exportScope = "import" }, enabled = idle) { Text("导入备份") }
                         }
                         if (vm.importReview != null) FilledTonalButton(
                             { vm.panel = "importReview" }, enabled = idle

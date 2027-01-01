@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <set>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -98,7 +99,10 @@ void help(){
   show 对话ID [轮次ID]  查看最新一页或指定轮次之前的记录
   export 路径           新建 JSON 备份（默认明文，设置 MYGROK_BACKUP_PASSWORD 加密）
   config 路径           仅导出配置，密码规则与 export 相同
-  import 路径           导入配置或完整备份，加密文件使用同一密码
+  preview 路径          预览配置或完整备份，不写入账号，输出 JSON 摘要 receipt 和账号序号 index
+  import 路径           默认导入文件中全部账号
+  import 路径 --receipt 摘要 序号...   按文件顺序导入所选账号，使用预览中的序号，从 0 开始
+                        预览和导入加密文件时均使用 MYGROK_BACKUP_PASSWORD
   dav 操作              check 测试、sync 合并、push 本机优先、pull 远端优先、
                         both 保留冲突双方、undo 恢复上次配置
   dav history --confirm 加密同步当前账号全部文字问答，不含附件和凭据
@@ -119,6 +123,9 @@ void help(){
   mygrok proxy socks5h://localhost:1080 --confirm ID1 ID2
   mygrok batch list.csv --confirm
   mygrok search 会议 2
+  mygrok preview backup.json
+  # 将上一步输出的 receipt 赋给 RECEIPT，选择 index 为 0 和 2 的账号
+  mygrok import backup.json --receipt "$RECEIPT" 0 2
   mygrok --db ./chat.db --owner ACCOUNT --chat CHAT -d -color ask "继续"
 )";
 }
@@ -180,11 +187,37 @@ int execute(int argc,char** argv){
     Json j={{"owner",owner},{"chat",chat}};
     Text raw,out;
     if(cmd=="exec") raw=detail::parse(readFile(std::cin)).dump();
-    else if(cmd=="import"){
-        std::ifstream file(next(),std::ios::binary);
+    else if(cmd=="preview" || cmd=="import"){
+        auto source=next();
         auto pass=env("MYGROK_BACKUP_PASSWORD");
         require(pass.find_first_of("\r\n")==Text::npos,"备份密码不能换行");
-        raw="LOCKED\n"+pass+"\n"+readFile(file);
+        // Only the exact legacy form may import the entire file. Never retry a failed selection as a full import.
+        if(cmd=="import" && pos==argc) raw="LOCKED\n"+pass+"\n";
+        else{
+            Json options={{"password",pass},{"originals",false}};
+            if(cmd=="preview") require(pos==argc,"preview 只接受一个文件路径");
+            else{
+                require(next()=="--receipt","请选择 import 路径 --receipt 摘要 序号...");
+                auto receipt=next();
+                require(receipt.size()==64 && receipt.find_first_not_of("0123456789abcdef")==Text::npos,
+                        "请提供 preview 返回的 64 位十六进制摘要");
+                require(pos<argc && argc-pos<=256,"请选择 1 到 256 个账号");
+                std::set<int> indices;
+                while(pos<argc){
+                    auto value=next();
+                    require(!value.empty() && value.size()<=3 && value.find_first_not_of("0123456789")==Text::npos,
+                            "请使用预览中的整数序号，从 0 开始");
+                    int index=std::stoi(value);
+                    require(index<256 && indices.insert(index).second,"账号序号须在 0 到 255 之间且不能重复");
+                }
+                options["receipt"]=receipt;
+                options["selection"]=indices;
+            }
+            raw=(cmd=="preview"?"REVIEW\n":"APPLY!\n")+options.dump()+"\n";
+        }
+        std::ifstream file(source,std::ios::binary);
+        require(bool(file),"无法打开导入文件");
+        raw+=readFile(file);
     }else if(cmd=="dav"){
         auto action=next();
         j["op"]="dav";j["action"]=action;

@@ -235,7 +235,7 @@ private val manualModelId = Regex("[A-Za-z0-9_.:-]{1,128}")
             val focus = LocalFocusManager.current
             val actions = KeyboardActions(onDone = { focus.clearFocus() })
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (importing) "配置按 ID 更新同一账号，完整备份追加账号。加密文件请输入密码，普通文件留空。"
+                Text(if (importing) "选文件后可预览并勾选账号，确认前不会写入。加密文件请输入密码，普通文件留空。"
                      else if (config) "包含提示词和代理地址，不含对话与凭据。留空会导出明文。"
                      else "建议设置密码。留空将导出明文对话和提示词。请妥善保管密码，遗忘后无法找回。")
                 OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), singleLine = true,
@@ -264,7 +264,7 @@ private val manualModelId = Regex("[A-Za-z0-9_.:-]{1,128}")
             }
         },
         confirmButton = { TextButton({proceed(password,originals)}, enabled=canProceed){
-            Text(if(importing) "选择文件" else if(password.isEmpty()) "明文导出" else "加密导出")
+            Text(if(importing) "选择文件并预览" else if(password.isEmpty()) "明文导出" else "加密导出")
         }},
         dismissButton = { TextButton(dismiss){Text("取消")} })
 }
