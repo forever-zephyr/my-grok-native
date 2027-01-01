@@ -31,6 +31,20 @@ read -r RECEIPT
 
 运行 `read` 后粘贴 64 位摘要并按回车。预览与确认须使用同一个目标数据库和文件，加密文件两次都要提供相同的 `MYGROK_BACKUP_PASSWORD`。序号重复、越界或有冲突会中止整次操作。旧命令 `./mygrok import ./backup.json` 仍会直接导入整份文件。
 
+### 筛选和批量导出对话
+
+运行 `./mygrok history` 查看当前账号和文件夹下的对话 ID。默认显示第 1 页，每页最多 50 条。`--filter` 可选 `draft`（含草稿）、`pinned`（已置顶）或 `marked`（含收藏消息），可与 `--search` 组合。下面的 `CHAT1`、`CHAT2` 需替换为结果中的对话 ID。
+
+~~~sh
+./mygrok history 1 --filter marked --search "会议"
+./mygrok pin --confirm CHAT1 CHAT2
+./mygrok export selected.json --chats CHAT2 CHAT1
+./mygrok markdown selected.md --chats CHAT2 CHAT1
+./mygrok unpin --confirm CHAT1 CHAT2
+~~~
+
+批量操作接收同一账号下 1 至 50 个不同的对话 ID，按参数顺序导出。可以在命令前加 `--owner 账号ID`，不能与 `--chat` 混用。输出文件必须是新文件。`MYGROK_BACKUP_PASSWORD` 只保护 JSON，Markdown 始终是明文。原命令 `./mygrok export backup.json` 默认仍会导出全部账号。
+
 使用 `mygrok login 工作 --consent` 在本机浏览器完成 ChatGPT 套餐授权。用 `mygrok model 模型ID` 切换默认模型，`mygrok logout --confirm` 退出当前账号。api 和 login 都接受可选代理地址，代理认证通过 MYGROK_PROXY_AUTH 传递。数据库限本人访问（权限 600），同一时间仅允许一个 CLI 进程操作。
 
 命令行默认使用当前账号。用 accounts 查看 ID，use ID 切换。--owner ID 指定账号，--db 指定数据库。API 密钥和本机密码可在终端隐藏输入，自动化可用 MYGROK_API_KEY 和 MYGROK_VAULT_PASSWORD。凭据由共享加密模块保护，聊天记录以明文保存在个人数据目录。设置 MYGROK_BACKUP_PASSWORD 后导出加密备份，导入时提供相同密码，未设置时导出明文。exec 从标准输入读取一条引擎 JSON 命令并返回 JSON，只传入你自己审核过的命令。诊断用 -d，终端颜色另加 -color。
@@ -200,6 +214,20 @@ Android 点顶部账号名称，再点「用量统计」。Windows 点账号旁�
 
 ## 对话文件夹与批量整理
 
+### 0.23.0 按状态查找、置顶和导出
+
+在 Android「历史」或 Windows 左栏选择「含草稿」「已置顶」或「含收藏」。可叠加文件夹和标题、问答关键词，点「重置筛选」可回到全部对话。筛选在分页前执行，列表显示问答轮数。收藏提问或回复都会让这条对话进入「含收藏」，取消最后一个收藏后会移出。「含草稿」包含已有对话的提问、分支编辑及官网回复草稿。还没有生成对话的新草稿在账号页查看，搜索不查草稿正文。
+
+1. Android 点「批量整理」并逐条选择，或点「全选本页」。Windows 点「整理…」、按 `Ctrl+Shift+O` 或选择「导出… → 选择本页对话…」，单击或按空格即可多选。
+2. 选择「置顶」或「取消置顶」可以一次更新所选对话。操作后刷新列表，在「已置顶」范围内取消置顶会让对应项目离开当前列表。原对话及草稿仍保留。
+3. Android 点「导出所选」核对顺序，再选「JSON 备份」或「Markdown 明文」。Windows 在整理窗口直接选择「备份 JSON…」或「导出 Markdown…」。每次最多导出当前页的 50 条对话，按列表顺序写入一个文件。导出不会切换当前对话或清空待发内容。
+
+**换设备继续使用时选 JSON**。文件包含原账号名称、类型、模型、代理地址、收藏模型、所选对话及其关联文件夹、各自的对话设置、收藏、置顶和候选版本。可设置密码，恢复过的附件原件需勾选并加密。未选对话、无关文件夹、账号默认提示词、草稿和登录凭据不会随文件导出。导入时按完整备份追加一个账号，重复导入会产生副本。
+
+**阅读或整理笔记时选 Markdown**。每条对话有独立标题，篇与篇之间用分隔线隔开。文件仅含标题和已保存的当前版本问答，不能导回应用。两种格式都受 16 MiB 总量限制，超出时请减少所选对话。空选、重复、已删除或跨账号的对话会中止整次批量操作。
+
+### 文件夹
+
 - Android 打开「历史」，点击「全部」可切换文件夹。点「批量整理」后选中对话，点「移动到…」可移入已有文件夹、新建并移入，或移回「未分类」。选择具体文件夹后可以重命名或删除。
 - Windows 在左栏搜索框下方切换文件夹。点「整理…」可直接新建文件夹，也可单击多选当前页的对话再移动。重命名和删除针对左栏选中的文件夹。
 - 每个账号分别记住筛选范围。新对话首次发送成功时归入选中的文件夹，在「全部」或「未分类」下新建的对话都归到「未分类」。切换筛选不会移动当前打开的对话。编辑或重新生成创建的分支跟随原对话。
@@ -308,6 +336,8 @@ Android 打开顶部账号菜单，可导出全部账号或当前账号，在「
 | [cli](cli) | Linux 入口、环境变量、交互与文件权限 |
 | [core/config.cpp](core/config.cpp) | 配置快照、三方合并与本机恢复 |
 | [core/import_review.cpp](core/import_review.cpp) | 解析备份，在内存数据库预演恢复，核对预览摘要与所选账号 |
+| [core/history.cpp](core/history.cpp) | 组合关键词、文件夹和状态查询，分页统计轮数，按顺序生成 Markdown |
+| [core/folders.cpp](core/folders.cpp) | 校验所选对话的账号归属和数量，批量置顶、移动，以及筛选待导出文件夹 |
 | [core/webdav.cpp](core/webdav.cpp) | 受限 HTTPS 请求、条件写入 |
 | [core/dav_history.cpp](core/dav_history.cpp) | 独立文字历史同步及分支合并 |
 | [windows](windows) | 原生窗口、工作线程、DPAPI、文件选择器和临时文件替换 |
@@ -327,6 +357,8 @@ Android 打开顶部账号菜单，可导出全部账号或当前账号，在「
 在 main 上手动运行 **Android APK Release** 生成 `release-apk`，勾选 `check_only` 只核对未签名包。构建和签名使用独立运行器，签名步骤通过 Android SDK 的 apksigner 读取临时密钥库，验证 v2、v3、证书指纹和 16 KiB 对齐。下载包内的 `certificate-sha256.txt` 标识签名身份，`my-grok-native.apk.sha256` 用于核对该次 APK。不要安装中间制品 `unsigned-input`。只有推送与应用版本匹配的 `v*.*.*` 标签才会创建 GitHub Release。
 
 ### 持续集成测试
+
+从 0.23.0 起，`view` 和 `organize` 接受 `historyFilter`，空字符串表示全部。历史行返回 `marked` 和 `turnCount`。`organize` 的 `pin` 操作以 `enabled` 指定目标状态。`export` 和 `transcript` 支持指定 `owner` 和非空 `ids` 数组，逐条核对归属后按数组顺序输出。写文件前客户端会核对 `exportedChats`。SQLite 用例覆盖跨页筛选、跨账号拒绝、写入回滚和备份往返，平台测试覆盖选择、取消及实际文件内容。
 
 按账号导入的用例覆盖真实 SQLite 事务回滚、加密文件和旧版 ZIP、同名追加、配置冲突、文件变化与无效选择。Windows 自测操作原生勾选窗口，Linux 使用打包后的 CLI，Android 在 API 34 模拟器上检查筛选、取消、确认和待设置清单。
 

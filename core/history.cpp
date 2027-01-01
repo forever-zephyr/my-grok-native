@@ -18,20 +18,33 @@ Json favoriteModels(Db& d,const Text& owner) {
     while(favorites.next()) ids.push_back(favorites.get(0));
     return ids;
 }
-Text transcript(Db& d,const Text& owner,const Text& chat) {
-    auto title=Query(d,"SELECT title FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
-    Text markdown="# "+title+"\n\n";
+Text transcript(Db& d,const Text& owner,const Json& ids) {
+    Text markdown;
+    auto append=[&](const Text& part){
+        require(part.size()<=MaxFile-markdown.size(),"Markdown 超过 16 MiB，请减少所选对话");
+        markdown+=part;
+    };
     const Text heading=webProfile(d,owner)?"## 回复（手动记录）":localProfile(d,owner)?"## 本机模型":chatGPT(d,owner)?"## ChatGPT":"## Grok";
-    Query turns(d,"SELECT q,a FROM turns WHERE chat=? ORDER BY id",{chat});
-    while(turns.next()){
-        auto q=turns.get(0),a=turns.get(1);
-        require(markdown.size()+q.size()+a.size()+48<=MaxFile,"对话超过 16 MiB 导出上限");
-        markdown+="## 我\n\n"+q+"\n\n"+heading+"\n\n"+a+"\n\n";
+    for(const auto& id:ids){
+        const auto& chat=id.get_ref<const Text&>();
+        auto title=Query(d,"SELECT title FROM chats WHERE owner=? AND id=?",{owner,chat}).one();
+        if(!markdown.empty()) append("---\n\n");
+        append("# "+title+"\n\n");
+        Query turns(d,"SELECT q,a FROM turns WHERE chat=? ORDER BY id",{chat});
+        while(turns.next()){
+            append("## 我\n\n");
+            append(turns.get(0));
+            append("\n\n"+heading+"\n\n");
+            append(turns.get(1));
+            append("\n\n");
+        }
     }
     return markdown;
 }
-Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,const Text& before) {
+Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,const Text& before,const Text& historyFilter) {
     require(search.size()<=256,"搜索内容过长");
+    require(historyFilter.empty() || historyFilter=="pinned" || historyFilter=="draft" || historyFilter=="marked",
+            "未知的对话筛选条件");
     Json accounts=Json::array(), chats=Json::array(), messages=Json::array();
     if(owner.empty()){
         Query selected(d,"SELECT owner FROM active_account WHERE slot=1");
@@ -52,13 +65,29 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
     }
     if (!owner.empty()) Query(d,"SELECT id FROM profiles WHERE id=?",{owner}).one();
     auto folder=selectedFolder(d,owner);
-    Query list(d,"SELECT id,title,model,EXISTS(SELECT 1 FROM pinned_chats WHERE chat=chats.id) AS pinned,"
-                 "EXISTS(SELECT 1 FROM drafts WHERE chat=chats.id),m.folder FROM chats "
-                 "LEFT JOIN filed_chats m ON m.chat=chats.id WHERE owner=? AND (?='' OR ifnull(m.folder,'-')=?) AND "
-                 "(?='' OR instr(lower(title),lower(?)) OR EXISTS (SELECT 1 FROM turns t WHERE t.chat=chats.id "
-                 "AND (instr(lower(t.q),lower(?)) OR instr(lower(t.a),lower(?))))) ORDER BY pinned DESC,"
-                 "(SELECT max(id) FROM turns WHERE chat=chats.id) DESC LIMIT 51 OFFSET ?",{owner,folder,folder,search,search,search,search,std::to_string(page*50)});
-    while(list.next()) chats.push_back({{"id",list.get(0)},{"title",list.get(1)},{"model",list.get(2)},{"pinned",list.get(3)=="1"},{"hasDraft",list.get(4)=="1"},{"folder",list.get(5)}});
+    // Apply the status before paging. Only count turns for the visible page and
+    // use the row ID as a stable tie-breaker for chats with no remaining turns.
+    Query list(d,R"SQL(
+        WITH page AS MATERIALIZED (
+            SELECT c.id,c.title,c.model,p.chat IS NOT NULL AS pinned,m.folder,c.rowid AS seq,
+                   (SELECT max(t.id) FROM turns t WHERE t.chat=c.id) AS latest
+            FROM chats c LEFT JOIN filed_chats m ON m.chat=c.id LEFT JOIN pinned_chats p ON p.chat=c.id
+            WHERE c.owner=?1 AND (?2='' OR ifnull(m.folder,'-')=?2)
+              AND (?3!='pinned' OR p.chat IS NOT NULL)
+              AND (?3!='draft' OR EXISTS(SELECT 1 FROM drafts WHERE chat=c.id))
+              AND (?3!='marked' OR EXISTS(SELECT 1 FROM turns t JOIN message_marks mm ON mm.turn=t.id WHERE t.chat=c.id))
+              AND (?4='' OR instr(lower(c.title),lower(?4)) OR EXISTS(
+                  SELECT 1 FROM turns t WHERE t.chat=c.id AND (instr(lower(t.q),lower(?4)) OR instr(lower(t.a),lower(?4)))))
+            ORDER BY pinned DESC,latest DESC,seq DESC LIMIT 51 OFFSET ?5
+        )
+        SELECT id,title,model,pinned,EXISTS(SELECT 1 FROM drafts WHERE chat=page.id),folder,
+               EXISTS(SELECT 1 FROM turns t JOIN message_marks mm ON mm.turn=t.id WHERE t.chat=page.id),
+               (SELECT count(*) FROM turns WHERE chat=page.id)
+        FROM page ORDER BY pinned DESC,latest DESC,seq DESC
+    )SQL",{owner,folder,historyFilter,search,std::to_string(page*50)});
+    while(list.next()) chats.push_back({{"id",list.get(0)},{"title",list.get(1)},{"model",list.get(2)},
+        {"pinned",list.get(3)=="1"},{"hasDraft",list.get(4)=="1"},{"folder",list.get(5)},
+        {"marked",list.get(6)=="1"},{"turnCount",std::stoull(list.get(7))}});
     bool more=chats.size()>50;
     if(more) chats.erase(50);
     Text model,title,link;
@@ -101,7 +130,7 @@ Json snapshot(Db& d, Text owner, const Text& chat, int page,const Text& search,c
     if(savedDav.next()) dav={{"url",savedDav.get(0)},{"user",savedDav.get(1)}};
     return {{"dav",std::move(dav)},{"preferences",std::move(prefs)},{"accounts",std::move(accounts)},{"owner",owner},{"chat",chat},{"chats",std::move(chats)},{"model",model},{"webLink",link},
             {"follow",!Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{owner}).next()},
-            {"folders",folderList(d,owner)},{"folder",folder},
+            {"folders",folderList(d,owner)},{"folder",folder},{"historyFilter",historyFilter},
             {"draft",loadDraft(d,owner,chat)},{"starters",std::move(prompts)},
             {"turns",std::move(messages)},{"context",ChatContext::read(d,owner,chat).view()},{"more",more},{"page",page},{"search",search},
             {"title",title},{"pinned",pinned},{"favorites",favoriteModels(d,owner)},{"older",older},{"before",before}};

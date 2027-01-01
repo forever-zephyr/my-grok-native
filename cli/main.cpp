@@ -93,11 +93,19 @@ void help(){
   batch 路径 [--confirm]   预览 CSV 或 JSON 账号清单，确认后仅新增，重名跳过
   search 关键词 [页码]   搜索所有本机账号，每页 30 条，从 1 开始
   models                刷新模型
-  history [页码]        列出对话，从 1 开始，每页最多 50 条
+  history [页码] [--filter draft|pinned|marked] [--search 关键词]
+                        当前账号和文件夹的对话，默认第 1 页、无筛选，每页最多 50 条
+                        draft 有草稿，pinned 已置顶，marked 有收藏消息，可同时搜索标题和问答
+  pin --confirm ID...   置顶所选对话
+  unpin --confirm ID... 取消所选对话的置顶
   ask 问题              流式对话，问题为 - 时读取标准输入
   record 问题 回答      在官网记录账号保存问答
   show 对话ID [轮次ID]  查看最新一页或指定轮次之前的记录
-  export 路径           新建 JSON 备份（默认明文，设置 MYGROK_BACKUP_PASSWORD 加密）
+  export 路径 [--chats ID...]  新建 JSON 备份（默认明文，设置 MYGROK_BACKUP_PASSWORD 加密）
+                        默认备份全部账号，--owner 限定账号，--owner 配合 --chat 限定单条对话
+  markdown 路径 --chats ID...  按输入顺序合并为一个明文 Markdown 文件，备份密码不生效
+  批量对话              --chats 和 pin/unpin 使用 history 中 1 至 50 个不同的对话 ID
+                        默认当前账号，可用 --owner 指定，不能与 --chat 混用。导出不覆盖已有文件
   config 路径           仅导出配置，密码规则与 export 相同
   preview 路径          预览配置或完整备份，不写入账号，输出 JSON 摘要 receipt 和账号序号 index
   import 路径           默认导入文件中全部账号
@@ -123,6 +131,13 @@ void help(){
   mygrok proxy socks5h://localhost:1080 --confirm ID1 ID2
   mygrok batch list.csv --confirm
   mygrok search 会议 2
+  mygrok history
+  mygrok --owner ACCOUNT history 1 --filter marked --search "会议记录"
+  mygrok pin --confirm CHAT1 CHAT2
+  mygrok unpin --confirm CHAT1 CHAT2
+  mygrok export backup.json
+  mygrok --owner ACCOUNT export selected.json --chats CHAT2 CHAT1
+  mygrok markdown selected.md --chats CHAT2 CHAT1
   mygrok preview backup.json
   # 将上一步输出的 receipt 赋给 RECEIPT，选择 index 为 0 和 2 的账号
   mygrok import backup.json --receipt "$RECEIPT" 0 2
@@ -143,8 +158,15 @@ int execute(int argc,char** argv){
         if(flag=="-d" || flag=="--debug" || flag=="-debug") debug=true;
         else if(flag=="-color") color=isatty(STDERR_FILENO) && !std::getenv("NO_COLOR") && env("TERM")!="dumb";
         else if(flag=="--db") path=next();
-        else if(flag=="--owner") owner=next();
-        else if(flag=="--chat") chat=next();
+        else if(flag=="--owner"){
+            require(owner.empty(),"请只指定一次 --owner");
+            owner=next();
+            require(!owner.empty(),"--owner 需要账号 ID");
+        }else if(flag=="--chat"){
+            require(chat.empty(),"请只指定一次 --chat");
+            chat=next();
+            require(!chat.empty(),"--chat 需要对话 ID");
+        }
         else throw Error{"未知选项，请查看 -h"};
     }
     auto cmd=pos<argc?next():Text("accounts");
@@ -185,6 +207,22 @@ int execute(int argc,char** argv){
     };
     logLine("INFO","开始处理");
     Json j={{"owner",owner},{"chat",chat}};
+    auto selectChats=[&]{
+        require(chat.empty(),"选择多条对话时不能同时使用 --chat");
+        require(pos<argc && argc-pos<=50,"请选择 1 至 50 条对话");
+        std::set<Text> seen;
+        Json ids=Json::array();
+        while(pos<argc){
+            auto id=next();
+            require(id.size()==32 && id.find_first_not_of("0123456789abcdef")==Text::npos,
+                    "请使用 history 列出的对话 ID");
+            require(seen.insert(id).second,"请勿重复选择同一条对话");
+            ids.push_back(id);
+        }
+        if(owner.empty()) j["owner"]=call(R"({"op":"view"})").at("owner");
+        require(j.at("owner")!="","请先选择一个账号");
+        j["ids"]=std::move(ids);
+    };
     Text raw,out;
     if(cmd=="exec") raw=detail::parse(readFile(std::cin)).dump();
     else if(cmd=="preview" || cmd=="import"){
@@ -231,9 +269,25 @@ int execute(int argc,char** argv){
             j["auth"]=env("MYGROK_DAV_PASSWORD");
             j["password"]=secret("MYGROK_SYNC_PASSWORD","同步加密密码: ");
         }
-    }else if(cmd=="export" || cmd=="config"){
-        j["config"]=cmd=="config";
-        out=next();j["op"]="export";j["password"]=env("MYGROK_BACKUP_PASSWORD");
+    }else if(cmd=="export" || cmd=="config" || cmd=="markdown"){
+        out=next();
+        require(!out.empty() && out.rfind("--",0)!=0,"请先指定导出文件路径");
+        if(cmd=="markdown" || pos<argc){
+            require(cmd!="config","config 只导出账号配置，不接受对话参数");
+            require(pos<argc && next()=="--chats","请在文件路径后使用 --chats ID...");
+            selectChats();
+        }
+        if(cmd=="markdown"){
+            j["op"]="transcript";
+            logLine("INFO","Markdown 为明文文件，不使用备份密码加密");
+        }else{
+            j["config"]=cmd=="config";
+            j["op"]="export";j["password"]=env("MYGROK_BACKUP_PASSWORD");
+        }
+    }else if(cmd=="pin" || cmd=="unpin"){
+        require(pos<argc && next()=="--confirm","请用 --confirm ID... 确认操作");
+        selectChats();
+        j["op"]="organize";j["action"]="pin";j["enabled"]=cmd=="pin";j["folder"]="";
     }else if(cmd=="login"){
         j["name"]=next();
         require(next()=="--consent","请用 --consent 确认使用 ChatGPT 套餐额度");
@@ -289,11 +343,26 @@ int execute(int argc,char** argv){
         if(cmd=="show"){
             j["chat"]=next();
             if(pos<argc) j["before"]=next();
-        }else if((cmd=="history" || cmd=="search") && pos<argc){
+        }else if((cmd=="history" || cmd=="search") && pos<argc && Text(argv[pos]).rfind("--",0)!=0){
             auto page=next();
             require(!page.empty() && page.size()<=6 && page.find_first_not_of("0123456789")==Text::npos &&
                     std::stoi(page)>0 && std::stoi(page)<=100001,"请输入有效页码（从 1 开始）");
             j["page"]=std::stoi(page)-1;
+        }
+        while(cmd=="history" && pos<argc){
+            auto flag=next();
+            if(flag=="--filter"){
+                require(!j.contains("historyFilter"),"只能指定一次 --filter");
+                auto filter=next();
+                require(filter=="draft" || filter=="pinned" || filter=="marked",
+                        "--filter 可选 draft、pinned 或 marked");
+                j["historyFilter"]=filter;
+            }else if(flag=="--search"){
+                require(!j.contains("search"),"只能指定一次 --search");
+                auto query=next();
+                require(!detail::trim(query).empty() && query.rfind("--",0)!=0,"请在 --search 后指定关键词");
+                j["search"]=query;
+            }else throw Error{"请按 history [页码] [--filter 类型] [--search 关键词] 使用"};
         }
     }else if(cmd=="ask" || cmd=="record" || cmd=="models"){
         j["op"]=cmd=="ask"?"send":cmd.c_str();
@@ -306,7 +375,12 @@ int execute(int argc,char** argv){
     }else throw Error{"未知命令，请查看 -h"};
     require(pos==argc,"多余参数，请查看 -h");
     auto result=call(raw.empty()?j.dump():raw);
+    if((cmd=="export" || cmd=="markdown") && j.contains("ids"))
+        require(result.value("exportedChats",size_t(0))==j.at("ids").size(),"导出范围与选择不一致，请重新选择对话");
     if(cmd=="export" || cmd=="config") createFile(out,result.at("backup").dump());
+    else if(cmd=="markdown") createFile(out,result.at("markdown").get_ref<const Text&>());
+    else if(cmd=="pin" || cmd=="unpin")
+        std::cout<<(cmd=="pin"?"已置顶 ":"已取消置顶 ")<<j.at("ids").size()<<" 条对话\n";
     else if(cmd=="dav") std::cout<<result.at("summary").get<Text>()<<'\n';
     else if(cmd=="ask"){std::cout<<'\n';logLine("INFO","对话 ID "+result.at("chat").get<Text>());}
     else if(cmd=="accounts"){
@@ -320,7 +394,12 @@ int execute(int argc,char** argv){
     else if(cmd=="labels") std::cout<<"已更新账号设置\n";
     else if(cmd=="history"){
         std::cout<<result.at("chats").dump(2)<<'\n';
-        if(result.value("more",false)) logLine("INFO","下一页使用 history "+std::to_string(result.at("page").get<int>()+2));
+        if(result.value("more",false)){
+            Text hint="下一页使用 history "+std::to_string(result.at("page").get<int>()+2);
+            if(j.contains("historyFilter")) hint+=" --filter "+j.at("historyFilter").get<Text>();
+            if(j.contains("search")) hint+=" --search 原关键词";
+            logLine("INFO",hint);
+        }
     }
     else if(cmd=="show"){
         std::cout<<result.at("turns").dump(2)<<'\n';

@@ -46,10 +46,17 @@ Java_dev_mygrok_nativeapp_Bridge_dispatch(JNIEnv* e,jobject self,jbyteArray path
         check(e);
         auto raw=read(e,command);
         const bool exporting=raw.rfind("FILE\n",0)==0;
+        size_t selectedCount=0;
         if(exporting) {
             raw.erase(0,5);
-            const auto op=native::Json::parse(raw).value("op","");
+            const auto request=native::Json::parse(raw);
+            const auto op=request.value("op","");
             if(op!="export" && op!="transcript" && op!="attachment") return nullptr;
+            if(request.contains("ids")){
+                const auto& ids=request.at("ids");
+                if(op=="attachment" || !ids.is_array() || ids.empty() || ids.size()>50) return nullptr;
+                selectedCount=ids.size();
+            }
         }
         std::vector<Text> files;
         auto count=e->GetArrayLength(payload);
@@ -83,6 +90,8 @@ Java_dev_mygrok_nativeapp_Bridge_dispatch(JNIEnv* e,jobject self,jbyteArray path
                 throw Error{"无法打开系统浏览器，请检查默认浏览器设置"};
             }
         });
+        if(selectedCount && !result.contains("error") && result.value("exportedChats",size_t(0))!=selectedCount)
+            return array(e,R"({"error":"导出范围与选择不一致，请重新选择对话"})");
         // The file path returns the original serialized bytes with a success marker.
         // Avoid rebuilding large backup trees on the managed heap.
         if(exporting && result.contains("bytes")){

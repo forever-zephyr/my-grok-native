@@ -214,7 +214,8 @@ private val manualModelId = Regex("[A-Za-z0-9_.:-]{1,128}")
     }
 }
 
-@Composable internal fun BackupPassword(importing: Boolean, config: Boolean, dismiss: () -> Unit, proceed: (String,Boolean) -> Unit) {
+@Composable internal fun BackupPassword(importing: Boolean, config: Boolean, dismiss: () -> Unit,
+    historyCount: Int = 0, proceed: (String,Boolean) -> Unit) {
     var password by remember { mutableStateOf("") }
     var originals by remember { mutableStateOf(false) }
     var again by remember { mutableStateOf("") }
@@ -235,6 +236,8 @@ private val manualModelId = Regex("[A-Za-z0-9_.:-]{1,128}")
             val focus = LocalFocusManager.current
             val actions = KeyboardActions(onDone = { focus.clearFocus() })
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (historyCount > 0) Text("已选 $historyCount 条对话，草稿不会导出。备份含账号名称、模型和代理地址。",
+                    style = MaterialTheme.typography.bodyMedium)
                 Text(if (importing) "选文件后可预览并勾选账号，确认前不会写入。加密文件请输入密码，普通文件留空。"
                      else if (config) "包含提示词和代理地址，不含对话与凭据。留空会导出明文。"
                      else "建议设置密码。留空将导出明文对话和提示词。请妥善保管密码，遗忘后无法找回。")

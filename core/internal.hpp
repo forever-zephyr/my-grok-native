@@ -214,9 +214,9 @@ Json markMessage(Db&,const Text& owner,const Text& chat,const Json&);
 Json findTurn(Db&,const Text& owner,const Text& chat,int page,const Json&);
 void removeTurn(Db&,const Text& owner,const Text& chat,const Json&);
 Json quoteTurn(Db&,const Text& owner,const Text& chat,const Json&);
-Json snapshot(Db&,Text,const Text&,int,const Text& search="",const Text& before="");
+Json snapshot(Db&,Text,const Text&,int,const Text& search="",const Text& before="",const Text& historyFilter="");
 Json favoriteModels(Db&,const Text&);
-Text transcript(Db&,const Text& owner,const Text& chat);
+Text transcript(Db&,const Text& owner,const Json& ids);
 Json encryptBackup(const Json&,const Text&);
 Json decryptBackup(const Json&,const Text&);
 }

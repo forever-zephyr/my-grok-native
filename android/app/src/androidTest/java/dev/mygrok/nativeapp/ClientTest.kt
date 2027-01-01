@@ -587,6 +587,144 @@ class ClientTest {
         checkHistorySearch(client)
         checkLongModelList(client, view.getString("owner"))
         checkImportReview(client)
+        checkHistoryActions(client)
+    }
+
+    private fun checkHistoryActions(client: Client) {
+        val path = ui.activity.noBackupFilesDir.resolve("chat.db").path.encodeToByteArray()
+        val fixture = """IMPORT
+{"format":"my-grok-native","version":1,"accounts":[{"name":"History selection","model":"test","proxy":"","chats":[
+{"title":"Batch pair A","model":"test","turns":[{"q":"first question","a":"first answer","marks":"a"}]},
+{"title":"Batch pair B","model":"test","turns":[{"q":"second question","a":"second answer"}]},
+{"title":"Excluded chat","model":"test","turns":[{"q":"excluded question","a":"excluded answer"}]}
+]}]}"""
+        val bridge = Bridge {}
+        val view = JSONObject(bridge.invoke(path, fixture.encodeToByteArray())!!.decodeToString())
+        val owner = view.getString("owner")
+        val chat = view.getJSONArray("chats").rows().single { it.getString("title") == "Batch pair A" }.getString("id")
+        ui.runOnIdle { client.view(owner, chat) }
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.chat == chat }
+        ui.runOnIdle {
+            client.draft = "unsent-history-draft"
+            client.files = listOf(Pick("unsent.txt", byteArrayOf(1)))
+            client.tools = setOf("web_search")
+        }
+        fun click(text: String) = ui.onNodeWithText(text).performScrollTo().assertIsEnabled().performClick()
+        fun awaitPage(filter: String, count: Int, query: String = "", folder: String = "-") {
+            ui.waitUntil(15000) {
+                val state = client.state
+                client.busy.isEmpty() && client.panel == "history" && state.optString("historyFilter") == filter &&
+                    state.optString("search") == query && state.optString("folder") == folder &&
+                    state.getJSONArray("chats").length() == count
+            }
+        }
+        ui.onNodeWithText("历史").performClick()
+        click("全部  ▾")
+        click("未分类")
+        awaitPage("", 3)
+        click("含草稿")
+        awaitPage("draft", 1)
+        ui.runOnIdle { Assert.assertEquals(chat, client.state.getJSONArray("chats").getJSONObject(0).getString("id")) }
+        click("含收藏")
+        awaitPage("marked", 1)
+        ui.runOnIdle {
+            val row = client.state.getJSONArray("chats").getJSONObject(0)
+            Assert.assertTrue(row.getBoolean("marked"))
+            Assert.assertEquals(1, row.getInt("turnCount"))
+        }
+        val field = ui.onNodeWithText("搜索标题或正文")
+        field.performScrollTo().performClick().performTextReplacement("Batch pair")
+        ui.onNodeWithText("已置顶").assertIsNotEnabled()
+        ui.onNodeWithText("批量整理").assertIsNotEnabled()
+        field.performImeAction()
+        awaitPage("marked", 1, "Batch pair")
+        click("全部状态")
+        awaitPage("", 2, "Batch pair")
+        click("批量整理")
+        ui.onNodeWithText("导出所选").assertIsNotEnabled()
+        click("全选本页")
+        click("置顶")
+        ui.waitUntil(15000) {
+            client.busy.isEmpty() && client.state.getJSONArray("chats").rows().count { it.optBoolean("pinned") } == 2
+        }
+        click("已置顶")
+        awaitPage("pinned", 2, "Batch pair")
+        click("批量整理")
+        click("全选本页")
+        ui.onNodeWithText("置顶").assertIsNotEnabled()
+        click("取消置顶")
+        awaitPage("pinned", 0, "Batch pair")
+        ui.onNodeWithText("当前范围没有匹配的对话").assertExists()
+        click("重置筛选")
+        awaitPage("", 3, folder = "")
+
+        val page = ui.runOnIdle { client.state }
+        val ordered = page.getJSONArray("chats").rows().filter { it.getString("title").startsWith("Batch pair") }
+        val selection = ordered.reversed().map { it.getString("id") }.toSet()
+        click("批量整理")
+        ordered.reversed().forEach { row ->
+            ui.onNode(hasText(row.getString("title")) and isNotSelected() and hasClickAction())
+                .performScrollTo().assertIsEnabled().performClick()
+        }
+        click("导出所选")
+        ui.onNodeWithText("导出 2 条对话").assertExists()
+        ui.onNodeWithText("Markdown 明文").assertIsEnabled()
+        ui.onNodeWithText("JSON 备份").assertIsEnabled().performClick()
+        ui.onNodeWithText("包含已恢复的附件原件").performScrollTo().performClick()
+        ui.onNodeWithText("明文导出").assertIsNotEnabled()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText("已选 2 条").assertExists()
+        click("导出所选")
+        ui.onNodeWithText("取消").performClick()
+        ui.runOnIdle {
+            Assert.assertFalse(client.awaitingHistoryFile)
+            client.startHistoryExport(page, emptySet(), HistoryFormat.JSON) { Assert.fail("Empty export") }
+            Assert.assertFalse(client.awaitingHistoryFile)
+            Assert.assertTrue(client.error.isNotEmpty())
+            client.dismissFailure()
+            client.startHistoryExport(page, selection, HistoryFormat.MARKDOWN) {}
+            Assert.assertTrue(client.awaitingHistoryFile)
+            client.startHistoryExport(page, selection, HistoryFormat.JSON) { Assert.fail("Second picker") }
+            client.finishHistoryExport(null)
+            Assert.assertFalse(client.awaitingHistoryFile)
+            client.startHistoryExport(page, selection, HistoryFormat.JSON) { throw IllegalStateException("No document picker") }
+            Assert.assertFalse(client.awaitingHistoryFile)
+            Assert.assertTrue(client.error.isNotEmpty())
+            client.dismissFailure()
+        }
+        // Supply a local destination in place of the system picker. Both writes use the real JNI and resolver.
+        fun save(format: HistoryFormat): String {
+            val file = ui.activity.cacheDir.resolve("history-batch-${format.name}")
+            try {
+                ui.runOnIdle {
+                    client.panel = "history"
+                    client.startHistoryExport(page, selection, format) {
+                        Assert.assertEquals(format, it)
+                        client.finishHistoryExport(android.net.Uri.fromFile(file))
+                    }
+                }
+                ui.waitUntil(15000) { client.busy.isEmpty() && client.error.isNotEmpty() }
+                ui.runOnIdle {
+                    Assert.assertEquals("", client.panel)
+                    Assert.assertFalse(client.awaitingHistoryFile)
+                    Assert.assertEquals(chat, client.chat)
+                    Assert.assertEquals("unsent-history-draft", client.draft)
+                    Assert.assertEquals("unsent.txt", client.files.single().name)
+                    Assert.assertEquals(setOf("web_search"), client.tools)
+                    client.dismissFailure()
+                }
+                return file.readText().also {
+                    Assert.assertFalse(it.contains("unsent-history-draft"))
+                    Assert.assertFalse(it.contains("excluded question"))
+                }
+            } finally { file.delete() }
+        }
+        val accounts = JSONObject(save(HistoryFormat.JSON)).getJSONArray("accounts").rows()
+        val chats = accounts.single().getJSONArray("chats").rows()
+        Assert.assertEquals(ordered.map { it.getString("title") }, chats.map { it.getString("title") })
+        val markdown = save(HistoryFormat.MARKDOWN)
+        val offsets = ordered.map { markdown.indexOf(it.getString("title")) }
+        Assert.assertTrue(offsets.first() >= 0 && offsets.last() > offsets.first())
     }
 
     private fun checkImportReview(client: Client) {

@@ -30,7 +30,9 @@ Json markMessage(Db& d,const Text& owner,const Text& chat,const Json& j){
     Query(d,enabled?"INSERT OR IGNORE INTO message_marks(turn,side) VALUES(?,?)":
                     "DELETE FROM message_marks WHERE turn=? AND side=?",{id,side}).next();
     auto marks=Query(d,"SELECT group_concat(side,'' ORDER BY side) FROM message_marks WHERE turn=?",{id}).one();
-    return {{"turn",id},{"marks",marks},{"enabled",enabled}};
+    const bool marked=!marks.empty() || Query(d,"SELECT 1 FROM turns t JOIN message_marks m ON m.turn=t.id "
+                                                 "WHERE t.chat=? LIMIT 1",{chat}).next();
+    return {{"turn",id},{"marks",marks},{"enabled",enabled},{"marked",marked}};
 }
 
 // Only read short summaries. Full message bodies and Markdown stay on the chat page.
@@ -62,7 +64,7 @@ namespace {
 Json pageEndingAt(Db& d,const Text& owner,const Text& chat,int page,const Json& j,const Text& id){
     Query next(d,"SELECT id FROM turns WHERE chat=? AND id>? ORDER BY id LIMIT 1",{chat,id});
     auto before=next.next()?next.get(0):"";
-    auto result=snapshot(d,owner,chat,page,j.value("search",""),before);
+    auto result=snapshot(d,owner,chat,page,j.value("search",""),before,j.value("historyFilter",""));
     require(!result.at("turns").empty() && result.at("turns").back().at("id")==id);
     return result;
 }

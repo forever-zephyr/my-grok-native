@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iterator>
 #include <chrono>
 #include <mutex>
 #include <memory>
@@ -23,17 +24,22 @@ using namespace native;
 using Wide = std::wstring;
 namespace fs = std::filesystem;
 enum Control {
-    Accounts=100, FindAccount, Add, Edit, Preferences, UsageButton, FolderList, Organize, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export, Dav,
+    Accounts=100, FindAccount, Add, Edit, Preferences, UsageButton, FolderList, Organize, HistoryFilter, ClearHistoryFilter, HistorySummary, History, Prev, Next, NewChat, ChatSettings, DeleteChat, PinChat, Import, Export, Dav,
     SyncHistory, Header, Log, Draft, Send, WebOpen, CopyLink, SearchText, SearchButton, ChatTitle, RenameTitle, ActiveModel, ModelList,
     SwitchModel, Favorite, Earlier, Latest, FindMessage, CloseFind, Bookmarks, Outline, Follow, MoreTurn, TurnList, EditTurn, Regenerate, CopyTurn, CancelFork, Attach, ToolsButton, Dictate, ReadAloud, Versions, Explain, Polish, Plan, Status, NameLabel, Name, KeyLabel, Key, ProxyLabel, Proxy,
     ModelLabel, Model, Fetch, Save, Back, Remove, Hint, AuthLabel, Auth, ClearAuth, Logout, Route, End
 };
 constexpr UINT Finished=WM_APP+1;
+struct HistoryScope {const char* key;const wchar_t* label;};
+constexpr HistoryScope historyScopes[]={
+    {"",L"全部对话"},{"draft",L"含草稿"},{"pinned",L"已置顶"},{"marked",L"含收藏消息"}
+};
 HWND win,controls[End]{};
 HFONT font;
 Json state={{"accounts",Json::array()},{"chats",Json::array()},{"turns",Json::array()},
             {"owner",""},{"chat",""},{"page",0},{"more",false}};
 Text path,editing,operation,anchor,beforeEdit,manualAnswer;
+Text historyFeedback;
 Json catalog=Json::array(),modelNames=Json::object();
 bool refreshing=false;
 bool settings=false,busy=false,closing=false,smoke=false;
@@ -273,7 +279,9 @@ void layout(){
         place(NewChat,14,101,120,36);place(ChatSettings,142,101,120,36);
         place(SearchText,14,147,182,30);place(SearchButton,202,146,60,32);
         place(FolderList,14,185,164,310);place(Organize,184,184,78,32);
-        place(History,14,223,side,h-397);
+        place(HistoryFilter,14,223,149,160);place(ClearHistoryFilter,169,222,93,32);
+        place(HistorySummary,14,260,side,22);
+        place(History,14,284,side,h-458);
         place(Prev,14,h-166,71,32);place(Next,91,h-166,71,32);place(Bookmarks,168,h-166,94,32);
         EnableWindow(controls[Bookmarks],!busy && !from(state,"owner").empty());
         place(PinChat,14,h-128,120,32);place(DeleteChat,142,h-128,120,32);
@@ -340,7 +348,7 @@ void layout(){
             EnableWindow(controls[id],!busy && !from(state,"chat").empty());
         EnableWindow(controls[CancelFork],!busy && !anchor.empty());
         EnableWindow(controls[ModelList],any && (!busy || operation=="models"));
-        for(int id:{Edit,UsageButton,FolderList,Organize,NewChat,ChatSettings,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite,Attach,ToolsButton,Dictate}) EnableWindow(controls[id],!busy && any);
+        for(int id:{Edit,UsageButton,FolderList,HistoryFilter,ClearHistoryFilter,Organize,NewChat,ChatSettings,Export,Draft,SearchText,SearchButton,ActiveModel,SwitchModel,Favorite,Attach,ToolsButton,Dictate}) EnableWindow(controls[id],!busy && any);
         EnableWindow(controls[Send],any && (!busy || operation=="send"));
         EnableWindow(controls[DeleteChat],!busy && !from(state,"chat").empty());
         const bool searching=busy && operation=="globalSearch";
@@ -448,8 +456,55 @@ Wide accountLabel(const Json& p){
     return wide(from(p,"name")+" · "+from(p,"route")+" · "+from(p,"model")+
                 (accountReady(p)?"":p.value("chatgpt",false)?(p.value("signedIn",false)?" · 待授权":" · 待登录"):" · 待填密钥")+(p.value("hasDraft",false)?" · 新对话有草稿":""));
 }
+Wide historyLabel(const Json& chat){
+    Text flags;
+    if(chat.value("pinned",false)) flags+="[置顶] ";
+    if(chat.value("hasDraft",false)) flags+="[草稿] ";
+    if(chat.value("marked",false)) flags+="[收藏] ";
+    return wide(flags+from(chat,"title")+" · "+std::to_string(chat.value("turnCount",0))+" 轮");
+}
+void fillHistory(HWND list,bool multi){
+    SendMessageW(list,WM_SETREDRAW,FALSE,0);
+    SendMessageW(list,LB_RESETCONTENT,0,0);
+    auto dc=GetDC(list);
+    auto prior=dc?SelectObject(dc,(HFONT)SendMessageW(list,WM_GETFONT,0,0)):nullptr;
+    LONG width=0;
+    const auto& chats=state.at("chats");
+    for(size_t i=0;i<chats.size();++i){
+        auto title=historyLabel(chats[i]);
+        auto row=SendMessageW(list,LB_ADDSTRING,0,(LPARAM)title.c_str());
+        if(row!=LRESULT(i)){
+            SendMessageW(list,LB_RESETCONTENT,0,0);
+            break;
+        }
+        if(!multi && chats[i].at("id")==state.at("chat")) SendMessageW(list,LB_SETCURSEL,row,0);
+        SIZE extent{};
+        if(dc && GetTextExtentPoint32W(dc,title.c_str(),int(title.size()),&extent))
+            width=std::max(width,extent.cx);
+    }
+    if(dc){
+        if(prior) SelectObject(dc,prior);
+        ReleaseDC(list,dc);
+    }
+    SendMessageW(list,LB_SETHORIZONTALEXTENT,width+px(12),0);
+    SendMessageW(list,WM_SETREDRAW,TRUE,0);
+    InvalidateRect(list,nullptr,TRUE);
+}
+void renderHistory(){
+    const auto filter=from(state,"historyFilter");
+    for(size_t i=0;i<std::size(historyScopes);++i)
+        if(filter==historyScopes[i].key) msg(HistoryFilter,CB_SETCURSEL,i);
+    const auto count=state.at("chats").size();
+    Text summary="第 "+std::to_string(state.value("page",0)+1)+" 页 · ";
+    if(count) summary+=std::to_string(count)+" 条"+(state.value("more",false)?" · 还有更多":"");
+    else if(!filter.empty() || !from(state,"search").empty() || !from(state,"folder").empty())
+        summary+="没有匹配，试试重置";
+    else summary+="暂无对话";
+    set(HistorySummary,summary);
+    fillHistory(controls[History],false);
+}
 void render(){
-    msg(Accounts,CB_RESETCONTENT);msg(History,LB_RESETCONTENT);
+    msg(Accounts,CB_RESETCONTENT);
     for(auto& p:state.at("accounts")){
         auto name=accountLabel(p);
         auto idx=msg(Accounts,CB_ADDSTRING,0,(LPARAM)name.c_str());
@@ -464,12 +519,7 @@ void render(){
         auto idx=msg(FolderList,CB_ADDSTRING,0,(LPARAM)label.c_str());
         if(folder.at("id")==state.at("folder")) msg(FolderList,CB_SETCURSEL,idx);
     }
-    for(auto& c:state.at("chats")){
-        auto title=wide(Text(c.value("hasDraft",false)?"[草稿] ":"")+
-                        (c.value("pinned",false)?"[置顶] ":"")+from(c,"title"));
-        auto idx=msg(History,LB_ADDSTRING,0,(LPARAM)title.c_str());
-        if(c.at("id")==state.at("chat")) msg(History,LB_SETCURSEL,idx);
-    }
+    renderHistory();
     set(Log,"");
     if(state.contains("preferences")) appearance=conversation::Appearance::read(state.at("preferences"));
     appearance.prepare(controls[Log]);
@@ -596,12 +646,13 @@ void editor(bool existing){
     set(Status,"测试使用表单中的设置，仅请求模型列表，不发送消息或保存更改。");
     layout();SetFocus(controls[Name]);
 }
-fs::path choose(bool save,bool markdown=false,bool sync=false){
+fs::path choose(bool save,bool markdown=false,bool sync=false,HWND owner=win){
     wchar_t buf[32768]=L"my-grok.json";
     if(markdown) lstrcpyW(buf,L"my-grok.md");
     if(sync) buf[0]=0;
     OPENFILENAMEW dialog{sizeof(dialog)};
-    dialog.hwndOwner=win;dialog.lpstrFilter=markdown?L"Markdown 文件\0*.md\0\0":save?L"JSON 文件\0*.json\0\0":L"备份文件\0*.json;*.zip\0\0";dialog.lpstrFile=buf;
+    dialog.hwndOwner=owner;dialog.lpstrFilter=markdown?L"Markdown 文件\0*.md\0\0":save?L"JSON 文件\0*.json\0\0":L"备份文件\0*.json;*.zip\0\0";dialog.lpstrFile=buf;
+    if(save && owner!=win) lstrcpyW(buf,markdown?L"my-grok-selected.md":L"my-grok-selected.json");
     if(sync){
         dialog.lpstrFilter=L"ChatGPT 导出文件\0*.zip;*.json\0\0";
         dialog.lpstrTitle=L"选择 ChatGPT 导出 ZIP 或 conversations JSON";
@@ -641,6 +692,14 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={},std::unique_
     auto draft=captureDraft();
     draftDirty=false;
     operation=from(cmd,"op");busy=true;stop=false;pending.clear();
+    historyFeedback.clear();
+    if(cmd.contains("ids")){
+        auto total=std::to_string(cmd.at("ids").size())+" 条对话";
+        if(operation=="organize" && from(cmd,"action")=="pin")
+            historyFeedback=total+(cmd.value("enabled",false)?"已置顶":"已取消置顶");
+        if(operation=="export") historyFeedback="已将 "+total+" 保存为一个 JSON 备份，不含草稿和密钥";
+        if(operation=="transcript") historyFeedback="已将 "+total+" 保存为一个 Markdown 明文文件，不含草稿";
+    }
     if(operation=="loginGPT"){
         copyLogin=cmd.value("copyLogin",false);
         cmd.erase("copyLogin");
@@ -735,7 +794,25 @@ void begin(Json cmd,fs::path file={},std::vector<fs::path> paths={},std::unique_
                 std::lock_guard<std::mutex> lock(gate);
                 queuedLoginLink=url;
             });
+            // Refill a filtered page after a conversation gains or loses its last bookmark.
+            // Keep the visible turns, find position, draft and unsent attachments in the original snapshot.
+            if(operation=="mark" && !completed.contains("error") && from(cmd,"historyFilter")=="marked"){
+                cmd["op"]="view";
+                auto list=run(path,cmd.dump(),protect,{},stop);
+                if(list.contains("chats") && list.at("chats").empty() && list.value("page",0)>0){
+                    cmd["page"]=list.value("page",0)-1;
+                    list=run(path,cmd.dump(),protect,{},stop);
+                }
+                if(list.contains("chats"))
+                    for(auto key:{"chats","page","more"}) completed[key]=std::move(list.at(key));
+            }
             if(operation=="previewAccounts" && !completed.contains("error")) completed["text"]=std::move(cmd.at("text"));
+            if((operation=="export" || operation=="transcript") && cmd.contains("ids") && !completed.contains("error")){
+                const auto count=cmd.at("ids").size();
+                if(count==0 || count>50 || completed.value("exportedChats",size_t(0))!=count ||
+                   !completed.contains(operation=="export"?"backup":"markdown"))
+                    throw Error{"导出范围与所选对话不一致，未保存文件。请重新选择。"};
+            }
             if(operation=="attachment" && completed.contains("bytes"))
                 writeBackup(file,completed.at("bytes").get_binary());
             if(operation=="transcript" && completed.contains("markdown"))
@@ -780,7 +857,7 @@ void finish(){
             catalog=Json::array();
             modelNames=Json::object();
         }
-        if(!settings && operation!="preview" && operation!="pick") render();
+        if(!settings && operation!="preview" && operation!="pick" && operation!="export" && operation!="transcript") render();
         set(Status,from(completed,"error"));
         if(completed.value("managePlan",false) && !smoke &&
            MessageBoxW(win,L"ChatGPT 请求受限。打开用量设置检查套餐和应用限额？",L"ChatGPT",MB_YESNO|MB_ICONINFORMATION)==IDYES)
@@ -852,6 +929,11 @@ void finish(){
         const auto selected=msg(TurnList,CB_GETCURSEL);
         for(auto& t:state.at("turns"))
             if(t.at("id")==completed.at("turn")) t["marks"]=completed.at("marks");
+        if(completed.contains("chats")){
+            for(auto key:{"chats","page","more"}) state[key]=std::move(completed.at(key));
+        }else if(completed.contains("marked")){
+            for(auto& row:state.at("chats")) if(row.at("id")==state.at("chat")) row["marked"]=completed.at("marked");
+        }
         render();
         msg(TurnList,CB_SETCURSEL,selected);
         set(Status,completed.at("enabled").get<bool>()?"已收藏，可在左栏「消息收藏」查看":"已取消消息收藏");
@@ -871,9 +953,9 @@ void finish(){
     }else if(operation=="quote"){
         restoreDraft(completed.at("draft"));
         set(Status,"已将引用追加到草稿，补充内容后再发送");
-    }else if(operation=="export") set(Status,"备份已保存，不含 API Key");
+    }else if(operation=="export") set(Status,historyFeedback.empty()?"备份已保存，不含 API Key":historyFeedback);
     else if(operation=="attachment") set(Status,"附件已另存，请确认来源可信后再打开");
-    else if(operation=="transcript") set(Status,"已保存 Markdown 明文对话");
+    else if(operation=="transcript") set(Status,historyFeedback.empty()?"已保存 Markdown 明文对话":historyFeedback);
     else{
         bool accountChanged=operation=="logout" || completed.at("owner")!=state.at("owner");
         if(accountChanged || operation=="batchProxy" || operation=="dav" || operation=="import" || operation=="save" || operation=="loginGPT"){catalog=Json::array();modelNames=Json::object();}
@@ -899,6 +981,7 @@ void finish(){
         if(operation=="addAccounts") set(Status,from(state,"summary"));
         if(operation=="batchProxy") set(Status,from(state,"summary"));
         if(operation=="labels") set(Status,"已保存账号分组、标签、备注和置顶设置");
+        if(operation=="organize" && !historyFeedback.empty()) set(Status,historyFeedback);
         if(operation=="find") set(Status,"F3 查找更早结果   ·   Shift + F3 查找较新结果   ·   Ctrl + F 重新查找");
         if(operation=="deleteTurn") set(Status,"已删除本轮问答，其他轮次保留");
         if(operation=="dav" && state.contains("summary") && !smoke)
@@ -1083,6 +1166,7 @@ struct BackupPrompt {
     Text password;
     bool originals=false;
     bool config=false;
+    size_t chats=0;
     ~BackupPrompt(){wipeImportText(password);}
 };
 INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
@@ -1096,6 +1180,12 @@ INT_PTR CALLBACK passwordDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
         if(request.config){
             SetDlgItemTextW(dialog,501,L"仅导出账号配置、代理地址和提示词，不含对话与密钥。密码至少 12 字节，留空导出明文。");
             ShowWindow(GetDlgItem(dialog,505),SW_HIDE);
+        }
+        if(request.chats){
+            SetWindowTextW(dialog,(L"备份所选 "+std::to_wstring(request.chats)+L" 条对话").c_str());
+            SetDlgItemTextW(dialog,501,L"含所选对话、代理和提示词，不含草稿或密钥。密码至少 12 字节，留空为明文。");
+            SetDlgItemTextW(dialog,IDOK,L"选择位置");
+            if(smoke) PostMessageW(dialog,WM_COMMAND,IDOK,0);
         }
         if(!request.save){
             for(int id:{503,504}) ShowWindow(GetDlgItem(dialog,id),SW_HIDE);
@@ -1212,30 +1302,79 @@ INT_PTR CALLBACK folderNameDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     EndDialog(dialog,IDOK);
     return TRUE;
 }
+struct HistoryOrganizer {
+    Json command;
+    fs::path destination;
+    int probeAction=710;
+};
+struct HistorySelection {
+    Json ids=Json::array();
+    bool pinned=false,unpinned=false;
+    explicit HistorySelection(HWND dialog){
+        const auto& chats=state.at("chats");
+        for(size_t i=0;i<chats.size();++i){
+            if(SendDlgItemMessageW(dialog,706,LB_GETSEL,i,0)<=0) continue;
+            ids.push_back(chats[i].at("id"));
+            if(chats[i].value("pinned",false)) pinned=true;
+            else unpinned=true;
+        }
+    }
+    bool valid() const {return !ids.empty() && ids.size()<=50;}
+};
 void updateSelection(HWND dialog){
-    int count=int(SendDlgItemMessageW(dialog,706,LB_GETSELCOUNT,0,0));
-    EnableWindow(GetDlgItem(dialog,IDOK),count>0);
-    SetDlgItemTextW(dialog,704,(L"本页已选 "+std::to_wstring(count)+L" 条 · 单击可多选").c_str());
-    SetDlgItemTextW(dialog,705,count>0 && count==int(state.at("chats").size())?L"清空选择":L"全选本页");
+    const HistorySelection selected(dialog);
+    const auto count=selected.ids.size(),total=state.at("chats").size();
+    for(int id:{IDOK,713,714}) EnableWindow(GetDlgItem(dialog,id),selected.valid());
+    EnableWindow(GetDlgItem(dialog,711),selected.valid() && selected.unpinned);
+    EnableWindow(GetDlgItem(dialog,712),selected.valid() && selected.pinned);
+    auto info=L"第 "+std::to_wstring(state.value("page",0)+1)+L" 页 · 已选 "+std::to_wstring(count)+
+              L" / "+std::to_wstring(total)+L" · 单击或空格多选";
+    SetDlgItemTextW(dialog,704,total?info.c_str():L"本页没有对话，请在历史栏更改筛选。");
+    SetDlgItemTextW(dialog,705,count>0 && count==total?L"清空选择(&A)":L"全选本页(&A)");
     SetDlgItemTextW(dialog,710,count>0?L"新建并移入":L"新建文件夹");
+}
+bool prepareSelectedExport(HWND dialog,HistoryOrganizer& form,const HistorySelection& selected,bool markdown){
+    if(!selected.valid() || from(state,"owner").empty()) return false;
+    BackupPrompt prompt{true,{},false,false,selected.ids.size()};
+    if(markdown){
+        auto warning=L"将所选 "+std::to_wstring(selected.ids.size())+
+            L" 条对话的标题和问答写入同一个 Markdown 明文文件？\n\n不含草稿，不能用于恢复备份。";
+        if(!smoke && MessageBoxW(dialog,warning.c_str(),L"导出 Markdown",
+            MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES) return false;
+    }else if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(500),dialog,passwordDialog,(LPARAM)&prompt)!=IDOK)
+        return false;
+    if(!smoke) form.destination=choose(true,markdown,false,dialog);
+    if(form.destination.empty()) return false;
+    form.command={{"op",markdown?"transcript":"export"},{"owner",state.at("owner")},{"chat",""},{"ids",selected.ids}};
+    if(!markdown){
+        form.command["password"]=std::move(prompt.password);
+        form.command["originals"]=prompt.originals;
+    }
+    return true;
 }
 INT_PTR CALLBACK organizeDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     if(message==WM_INITDIALOG){
         SetWindowLongPtrW(dialog,DWLP_USER,lp);
-        SetDlgItemTextW(dialog,701,wide("当前范围 · "+value(FolderList)).c_str());
+        auto scope=value(HistoryFilter)+" · "+value(FolderList);
+        if(!from(state,"search").empty()) scope+=" · "+from(state,"search");
+        SetDlgItemTextW(dialog,701,wide(scope).c_str());
         bool editable=from(state,"folder").size()==32;
         for(int id:{702,703}) EnableWindow(GetDlgItem(dialog,id),editable);
         EnableWindow(GetDlgItem(dialog,705),!state.at("chats").empty());
-        for(const auto& row:state.at("chats"))
-            SendDlgItemMessageW(dialog,706,LB_ADDSTRING,0,(LPARAM)wide(from(row,"title")).c_str());
+        fillHistory(GetDlgItem(dialog,706),true);
         SendDlgItemMessageW(dialog,708,CB_ADDSTRING,0,(LPARAM)L"未分类");
         for(const auto& item:state.at("folders"))
             SendDlgItemMessageW(dialog,708,CB_ADDSTRING,0,(LPARAM)wide(from(item,"name")).c_str());
         SendDlgItemMessageW(dialog,708,CB_SETCURSEL,0,0);
         updateSelection(dialog);
         if(smoke){
+            auto& form=*reinterpret_cast<HistoryOrganizer*>(lp);
+            if(IsWindowEnabled(GetDlgItem(dialog,713)) || IsWindowEnabled(GetDlgItem(dialog,714))){
+                EndDialog(dialog,-1);return TRUE;
+            }
             SendMessageW(dialog,WM_COMMAND,705,0);
-            PostMessageW(dialog,WM_COMMAND,710,0);
+            if(!IsWindowEnabled(GetDlgItem(dialog,form.probeAction))){EndDialog(dialog,-1);return TRUE;}
+            PostMessageW(dialog,WM_COMMAND,form.probeAction,0);
         }
         return TRUE;
     }
@@ -1250,9 +1389,19 @@ INT_PTR CALLBACK organizeDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
         updateSelection(dialog);
         return TRUE;
     }
-    if(id!=IDOK && id!=702 && id!=703 && id!=710) return FALSE;
-    auto& cmd=*reinterpret_cast<Json*>(GetWindowLongPtrW(dialog,DWLP_USER));
-    if(id==703){
+    if(id!=IDOK && id!=702 && id!=703 && (id<710 || id>714)) return FALSE;
+    auto& form=*reinterpret_cast<HistoryOrganizer*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    auto& cmd=form.command;
+    const HistorySelection selected(dialog);
+    if(id>=711 && id<=714){
+        if(!selected.valid() || !IsWindowEnabled(GetDlgItem(dialog,id))) return TRUE;
+        if(id==711 || id==712){
+            cmd["action"]="pin";cmd["enabled"]=id==711;cmd["ids"]=selected.ids;
+        }else if(!prepareSelectedExport(dialog,form,selected,id==714)){
+            if(smoke) EndDialog(dialog,IDCANCEL);
+            return TRUE;
+        }
+    }else if(id==703){
         if(MessageBoxW(dialog,L"删除此文件夹？对话和草稿都会保留，对话将移回未分类。",
                        L"My Grok",MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2)!=IDYES) return TRUE;
         cmd["action"]="delete";
@@ -1271,12 +1420,8 @@ INT_PTR CALLBACK organizeDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
         cmd["folder"]=idx==0?"-":from(state.at("folders")[size_t(idx-1)],"id");
     }
     if(id==IDOK || id==710){
-        Json ids=Json::array();
-        const auto& chats=state.at("chats");
-        for(size_t i=0;i<chats.size();++i)
-            if(SendDlgItemMessageW(dialog,706,LB_GETSEL,i,0)>0) ids.push_back(chats[i].at("id"));
-        if(ids.empty() && id==IDOK) return TRUE;
-        if(!ids.empty()) cmd["ids"]=std::move(ids);
+        if(id==IDOK && !selected.valid()) return TRUE;
+        if(selected.valid()) cmd["ids"]=selected.ids;
     }
     EndDialog(dialog,IDOK);
     return TRUE;
@@ -1309,7 +1454,22 @@ INT_PTR CALLBACK findDialog(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
 }
 Json pageCommand(const Text& op){
     return {{"op",op},{"owner",state.at("owner")},{"chat",state.at("chat")},{"page",state.at("page")},
-            {"before",from(state,"before")},{"search",from(state,"search")}};
+            {"before",from(state,"before")},{"search",from(state,"search")},{"historyFilter",from(state,"historyFilter")}};
+}
+Json organizeCommand(){
+    auto cmd=pageCommand("organize");
+    cmd["folder"]=from(state,"folder");
+    return cmd;
+}
+bool organizeHistory(int probeAction=710,fs::path destination={}){
+    HistoryOrganizer form{organizeCommand(),std::move(destination),probeAction};
+    auto result=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(700),win,organizeDialog,(LPARAM)&form);
+    if(result!=IDOK){
+        if(result==-1) set(Status,"无法打开整理对话窗口");
+        return false;
+    }
+    begin(std::move(form.command),std::move(form.destination));
+    return true;
 }
 void findMessage(int control){
     if(state.at("turns").empty()) return;
@@ -1869,8 +2029,8 @@ void action(int id,int code){
             Wide label=side[0]=='q'?L"提问":L"回复";
             label+=L" "+std::to_wstring(pos+1)+L" / "+std::to_wstring(count);
             AppendMenuW(popup,MF_GRAYED,0,label.c_str());
-            Json cmd={{"op","version"},{"owner",owner},{"chat",chat},{"turn",turn["id"]},{"side",side},
-                      {"before",from(state,"before")},{"page",page},{"search",from(state,"search")}};
+            auto cmd=pageCommand("version");
+            cmd["turn"]=turn["id"];cmd["side"]=side;
             if(count>1) for(int step:{-1,1}){
                 cmd["index"]=pos+step;
                 choices.push_back(cmd);
@@ -1938,13 +2098,25 @@ void action(int id,int code){
     case Bookmarks:case Outline:loadIndex(id==Bookmarks);break;
     case MoreTurn:turnMenu();break;
     case FindMessage:findMessage(id);break;
-    case CloseFind:begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page},{"search",from(state,"search")}});break;
-    case Earlier:case Latest:
-        if(state.contains("match")){findMessage(id);break;}
-        if(!state["turns"].empty()) begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page},
-            {"search",from(state,"search")},{"before",id==Earlier?from(state["turns"][0],"id"):""}});
+    case CloseFind:case Earlier:case Latest:{
+        if(id!=CloseFind && state.contains("match")){findMessage(id);break;}
+        if(id!=CloseFind && state.at("turns").empty()) break;
+        auto cmd=pageCommand("view");
+        cmd["before"]=id==Earlier?from(state["turns"][0],"id"):"";
+        begin(std::move(cmd));
         break;
-    case SearchButton:begin({{"op","view"},{"owner",owner},{"chat",chat},{"search",value(SearchText)}});break;
+    }
+    case SearchButton:case HistoryFilter:{
+        if(id==HistoryFilter && code!=CBN_SELCHANGE) break;
+        auto scope=msg(HistoryFilter,CB_GETCURSEL);
+        if(owner.empty() || scope<0 || size_t(scope)>=std::size(historyScopes)) break;
+        auto cmd=pageCommand("view");
+        cmd["search"]=value(SearchText);
+        cmd["historyFilter"]=historyScopes[scope].key;
+        cmd["page"]=0;
+        begin(std::move(cmd));
+        break;
+    }
     case RenameTitle:begin({{"op","rename"},{"owner",owner},{"chat",chat},{"title",value(ChatTitle)}});break;
     case ModelList:begin({{"op","models"},{"owner",owner}});break;
     case ActiveModel:
@@ -2100,6 +2272,7 @@ void action(int id,int code){
             AppendMenuW(choices,MF_STRING,5,L"仅配置 · 全部账号");
             AppendMenuW(choices,MF_STRING,1,L"全部账号与对话");
             AppendMenuW(choices,MF_STRING,2,L"当前账号");
+            AppendMenuW(choices,MF_STRING|(state.at("chats").empty()?MF_GRAYED:0),6,L"选择本页对话…\tCtrl+Shift+O");
             if(!chat.empty()){
                 AppendMenuW(choices,MF_STRING,3,L"当前对话备份");
                 AppendMenuW(choices,MF_STRING,4,L"当前对话 · Markdown 明文");
@@ -2109,6 +2282,7 @@ void action(int id,int code){
             DestroyMenu(choices);
             if(!scope) break;
         }
+        if(scope==6){organizeHistory();break;}
         if(scope==4){
             if(!confirm(L"导出全部轮次的标题与问答原文？Markdown 文件未加密，无法用于恢复。")) break;
             auto file=choose(true,true);
@@ -2129,27 +2303,44 @@ void action(int id,int code){
     case Accounts:
         if(code==CBN_SELENDOK) switchAccount(size_t(msg(Accounts,CB_GETCURSEL)));
         break;
-    case FolderList:case Organize:{
+    case FolderList:case ClearHistoryFilter:case Organize:{
         if(owner.empty() || !state.contains("folders")) break;
-        Json cmd={{"op","organize"},{"owner",owner},{"chat",chat},{"folder",from(state,"folder")},
-                  {"search",from(state,"search")},{"before",from(state,"before")}};
+        if(id==Organize){organizeHistory();break;}
+        auto cmd=organizeCommand();
+        cmd["action"]="select";cmd["page"]=0;
         if(id==FolderList){
             if(code!=CBN_SELCHANGE) break;
             auto idx=msg(FolderList,CB_GETCURSEL);
             if(idx<0 || size_t(idx)>state.at("folders").size()+1) break;
-            cmd["action"]="select";
             cmd["folder"]=idx==0?"":idx==1?"-":from(state.at("folders")[size_t(idx-2)],"id");
-        }else if(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(700),win,organizeDialog,(LPARAM)&cmd)!=IDOK)
-            break;
-        begin(cmd);
+            cmd["search"]=value(SearchText);
+        }else{
+            cmd["folder"]="";cmd["historyFilter"]="";cmd["search"]="";
+        }
+        begin(std::move(cmd));
         break;
     }
     case History:
         if(code==LBN_SELCHANGE){
             int index=int(msg(History,LB_GETCURSEL));
-            if(index>=0) begin({{"op","view"},{"owner",owner},{"chat",state.at("chats").at(index).at("id")},{"page",page},{"search",from(state,"search")}});
+            if(index<0 || size_t(index)>=state.at("chats").size()) break;
+            const auto& next=state.at("chats").at(index);
+            if(next.at("id")==chat) break;
+            if((!attachments.empty() || !enabledTools.empty()) &&
+               !confirm(L"切换对话将清空未发送的附件和本次工具选择，保留文字草稿。继续？")){
+                renderHistory();break;
+            }
+            auto cmd=pageCommand("view");
+            cmd["chat"]=next.at("id");cmd["before"]="";
+            begin(std::move(cmd));
         } break;
-    case Prev:case Next:begin({{"op","view"},{"owner",owner},{"chat",chat},{"page",page+(id==Prev?-1:1)},{"search",from(state,"search")}});break;
+    case Prev:case Next:{
+        if((id==Prev && !page) || (id==Next && !state.value("more",false))) break;
+        auto cmd=pageCommand("view");
+        cmd["page"]=page+(id==Prev?-1:1);
+        begin(std::move(cmd));
+        break;
+    }
     case Preferences:{
         if(owner.empty() || !state.contains("preferences")) break;
         PreferenceForm form{state.at("preferences")};
@@ -2174,9 +2365,17 @@ void action(int id,int code){
         }
         break;
     }
-    case NewChat:begin({{"op","view"},{"owner",owner}});break;
-    case PinChat:
-        begin({{"op","pin"},{"owner",owner},{"chat",chat},{"enabled",!state.value("pinned",false)}});break;
+    case NewChat:{
+        auto cmd=pageCommand("view");
+        cmd["chat"]="";cmd["before"]="";cmd["page"]=0;
+        begin(std::move(cmd));break;
+    }
+    case PinChat:{
+        if(chat.empty()) break;
+        auto cmd=organizeCommand();
+        cmd["action"]="pin";cmd["enabled"]=!state.value("pinned",false);cmd["ids"]=Json::array({chat});
+        begin(std::move(cmd));break;
+    }
     case DeleteChat:
         if(confirm(wide("永久删除当前对话「"+from(state,"title")+"」？").c_str())) begin({{"op","deleteChat"},{"owner",owner},{"chat",chat}});
         break;
@@ -2210,16 +2409,21 @@ void initialize(){
     dpi=int(GetDpiForWindow(win));
     create(Accounts,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
     button(Add,L"添加");button(Edit,L"编辑");button(FindAccount,L"账号…");button(Preferences,L"偏好…");button(UsageButton,L"用量…");
+    create(SearchText,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,true);
+    msg(SearchText,EM_SETCUEBANNER,FALSE,(LPARAM)L"搜索标题或正文");
+    button(SearchButton,L"搜索");
     create(FolderList,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
     button(Organize,L"整理…");
-    create(History,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,true);
+    create(HistoryFilter,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
+    for(const auto& scope:historyScopes) msg(HistoryFilter,CB_ADDSTRING,0,(LPARAM)scope.label);
+    msg(HistoryFilter,CB_SETCURSEL,0);
+    button(ClearHistoryFilter,L"重置筛选");
+    create(HistorySummary,L"STATIC",L"",SS_NOPREFIX|SS_ENDELLIPSIS);
+    create(History,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_HSCROLL|WS_TABSTOP,true);
     button(Prev,L"上一页");button(Next,L"下一页");button(NewChat,L"新对话");button(ChatSettings,L"默认设置");
     button(PinChat,L"置顶对话");button(DeleteChat,L"删除当前对话");button(Import,L"导入…");button(Export,L"导出…");button(Dav,L"WebDAV…");
     create(Header,L"STATIC",L"",SS_NOPREFIX);
     if(!LoadLibraryExW(L"Msftedit.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)) throw Error{"无法加载系统文本控件"};
-    create(SearchText,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,true);
-    msg(SearchText,EM_SETCUEBANNER,FALSE,(LPARAM)L"搜索标题或正文");
-    button(SearchButton,L"搜索");
     create(ChatTitle,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,true);button(RenameTitle,L"改标题");
     create(ActiveModel,L"COMBOBOX",L"",CBS_DROPDOWN|CBS_AUTOHSCROLL|WS_TABSTOP|WS_VSCROLL);
     button(ModelList,L"刷新");button(SwitchModel,L"切换");button(Favorite,L"收藏");
@@ -2303,6 +2507,70 @@ LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM a,LPARAM b){
     case WM_DESTROY:PostQuitMessage(0);return 0;
     }
     return DefWindowProcW(h,m,a,b);
+}
+// Local web records exercise real SQLite history and both file writers without a network request.
+bool checkHistoryOrganizer(const Wide& db){
+    auto drain=[]{
+        MSG message;
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+    };
+    if(!isWeb()) return false;
+    auto owner=from(state,"owner");
+    for(auto text:{"batch red","batch blue"}){
+        begin({{"op","record"},{"owner",owner},{"chat",""},{"text",text},{"answer","local answer"}});
+        drain();
+    }
+    if(state.at("turns").empty()) return false;
+    auto active=from(state,"chat");
+    auto filter=[&](int scope){
+        msg(HistoryFilter,CB_SETCURSEL,scope);
+        action(HistoryFilter,CBN_SELCHANGE);
+        drain();
+        return from(state,"historyFilter")==historyScopes[scope].key && from(state,"chat")==active;
+    };
+    set(Draft,"unsent-draft");draftChanged();
+    set(SearchText,"batch");
+    if(!filter(1) || state.at("chats").size()!=1 || !state.at("chats")[0].value("hasDraft",false)) return false;
+    msg(FolderList,CB_SETCURSEL,1);
+    action(FolderList,CBN_SELCHANGE);
+    drain();
+    if(from(state,"folder")!="-" || from(state,"historyFilter")!="draft" || from(state,"search")!="batch") return false;
+    if(!filter(0) || state.at("chats").size()!=2 || !organizeHistory(711)) return false;
+    drain();
+    if(!filter(2) || state.at("chats").size()!=2 || !state.value("pinned",false)) return false;
+    auto mark=[&](bool enable){
+        auto cmd=pageCommand("mark");
+        cmd["turn"]=state.at("turns")[0].at("id");cmd["side"]="q";cmd["enabled"]=enable;
+        begin(std::move(cmd));drain();
+    };
+    mark(true);
+    if(!filter(3) || state.at("chats").size()!=1 || !state.at("chats")[0].value("marked",false) ||
+       state.at("chats")[0].value("turnCount",0)!=1) return false;
+    mark(false);
+    if(!state.at("chats").empty() || msg(History,LB_GETCOUNT)!=0 || !filter(2)) return false;
+    for(int button:{713,714}){
+        fs::path file=db+(button==713?L".selected.json":L".selected.md");
+        if(!organizeHistory(button,file)) return false;
+        drain();
+        if(!fs::exists(file)) return false;
+        auto bytes=media::read({file}).front();
+        DeleteFileW(file.c_str());
+        if(bytes.find("unsent-draft")!=Text::npos || bytes.find("offline question")!=Text::npos ||
+           from(state,"chat")!=active || value(Draft)!="unsent-draft") return false;
+        if(button==713){
+            const auto backup=Json::parse(bytes);
+            if(backup.at("accounts").size()!=1) return false;
+            const auto& rows=backup.at("accounts")[0].at("chats");
+            if(rows.size()!=2 || rows[0].at("turns")[0].at("q")!="batch blue" ||
+               rows[1].at("turns")[0].at("q")!="batch red") return false;
+        }else if(bytes.find("batch red")==Text::npos || bytes.find("batch blue")>=bytes.find("batch red")) return false;
+    }
+    if(!organizeHistory(712)) return false;
+    drain();
+    if(!state.at("chats").empty() || state.value("pinned",true)) return false;
+    action(ClearHistoryFilter,BN_CLICKED);drain();
+    return from(state,"folder").empty() && from(state,"search").empty() && from(state,"historyFilter").empty() &&
+           state.at("chats").size()>=3 && from(state,"chat")==active && value(Draft)=="unsent-draft";
 }
 int launch(HINSTANCE instance,int show){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -2457,6 +2725,10 @@ int launch(HINSTANCE instance,int show){
         attachments.append({db});
         mediaLabels();
         saved=saved && value(Attach)=="附件 (1)" && value(ToolsButton)=="工具已选 1";
+        if(organizeHistory(IDCANCEL) || busy || !organizeHistory(714,Wide(db)+L"\\missing.md")) return 44;
+        while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
+        saved=saved && !attachments.empty() && enabledTools.count("web_search")==1 &&
+              state.at("chat")==thread && value(Status).find("无法创建备份临时文件")==0;
         const auto& files=attachments.bytes;
         saved=saved && files.size()==1 && files.front().rfind("SQLite format 3",0)==0;
         begin({{"op","logout"},{"owner",state.at("owner")}});
@@ -2575,6 +2847,7 @@ int launch(HINSTANCE instance,int show){
         begin({{"op","globalSearch"},{"query","offline question"}});
         while(busy && GetMessageW(&message,nullptr,0,0)>0) DispatchMessageW(&message);
         saved=saved && isWeb() && state.contains("target") && !from(state,"webLink").empty();
+        if(!checkHistoryOrganizer(db)) return 45;
         // Use the same file, dialog and two worker passes as the normal import flow.
         const auto priorCount=state.at("accounts").size();
         fs::path sampleBackup=Wide(db)+L".review.json";
@@ -2621,6 +2894,7 @@ int launch(HINSTANCE instance,int show){
         }
         if(m.message==WM_KEYDOWN && !settings && !busy && (GetKeyState(VK_CONTROL)&0x8000)){
             if(m.wParam=='K'){action(FindAccount,0);continue;}
+            if(m.wParam=='O' && (GetKeyState(VK_SHIFT)&0x8000)){action(Organize,0);continue;}
             if(m.wParam>='1' && m.wParam<='9'){switchAccount(size_t(m.wParam-'1'));continue;}
             if(m.wParam=='U'){action(UsageButton,0);continue;}
             if(m.wParam==VK_OEM_COMMA){action(Preferences,0);continue;}

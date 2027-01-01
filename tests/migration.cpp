@@ -156,6 +156,12 @@ int main(){
     CHECK(db(req.dump()).contains("error"));
     req["password"]="secure-test-pass";
     auto locked=db(req.dump()).at("backup").dump();
+    auto selectedExport=req;
+    selectedExport["ids"]=Json::array({req.at("chat")});
+    selectedExport["chat"]="";
+    auto selectedArchive=db(selectedExport.dump());
+    CHECK(selectedArchive.at("exportedChats")==1);
+    CHECK(decryptBackup(selectedArchive.at("backup"),"secure-test-pass")==decryptBackup(Json::parse(locked),"secure-test-pass"));
     auto roundtrip=db("MEDIA!\nsecure-test-pass\n"+locked);
     auto restored=db(select(roundtrip).dump()).at("turns")[0];
     CHECK(restored.at("marks")=="a");

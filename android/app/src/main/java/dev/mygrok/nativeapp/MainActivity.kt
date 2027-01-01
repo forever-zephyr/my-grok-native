@@ -204,6 +204,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     }
     internal fun dismissPanel() {
         clearImportPreview()
+        historyDestination = null
         editingImport = false
         panel = ""
     }
@@ -317,14 +318,64 @@ class Client(app: Application) : AndroidViewModel(app) {
         private set
     fun loadIndex(saved: Boolean, page: Int = 0) =
         execute(command("index", owner, chat).put("saved", saved).put("page", page))
-    fun history(query: String, page: Int = 0) = execute(command("view", owner, chat)
-        .put("history", true).put("search",query).put("page",page))
+    fun history(query: String, page: Int = 0, historyFilter: String = state.optString("historyFilter")) =
+        execute(command("view", owner, chat).put("history", true).put("search", query).put("page", page)
+            .put("historyFilter", historyFilter).put("before", state.optString("before")))
+    fun openHistory() {
+        // A draft edit or a newly marked message can move the current chat into or out of a filtered page.
+        if (state.optString("historyFilter") in listOf("draft", "marked")) {
+            history(state.optString("search"), state.optInt("page"))
+        } else panel = "history"
+    }
     fun readPage(before: String) = execute(command("view",owner,chat).put("before",before))
     fun exportCommand() = when (exportScope) {
         "config" -> command("export").put("config", true)
         "account" -> command("export",owner)
         "chat" -> command("export",owner,chat)
         else -> command("export")
+    }
+
+    // Keep batch exports separate from the unscoped export fallback and from the import picker.
+    private class HistoryDestination(val source: JSONObject, val task: JSONObject)
+    private var historyDestination by mutableStateOf<HistoryDestination?>(null)
+    internal val awaitingHistoryFile get() = historyDestination != null
+
+    internal fun startHistoryExport(
+        source: JSONObject,
+        selected: Set<String>,
+        format: HistoryFormat,
+        password: String = "",
+        originals: Boolean = false,
+        launch: (HistoryFormat) -> Unit,
+    ) {
+        if (busy.isNotEmpty() || awaitingHistoryFile || pendingFile != null || panel != "history") return
+        val ordered = source.optJSONArray("chats")?.rows().orEmpty()
+            .map { it.optString("id") }.filter { it in selected }
+        if (state !== source || owner.isBlank() || ordered.size !in 1..50 ||
+            ordered.size != selected.size || ordered.toSet() != selected || ordered.any(String::isBlank)) {
+            error = "请选择当前页的 1 至 50 条对话。"
+            return
+        }
+        val task = command(format.op, owner).put("ids", JSONArray(ordered))
+        if (format == HistoryFormat.JSON) task.put("password", password).put("originals", originals)
+        historyDestination = HistoryDestination(source, task)
+        try {
+            launch(format)
+        } catch (_: Exception) {
+            historyDestination = null
+            error = "无法打开保存位置选择器"
+        }
+    }
+
+    internal fun finishHistoryExport(uri: Uri?) {
+        val destination = historyDestination
+        historyDestination = null
+        if (uri == null) return
+        if (destination == null || destination.source !== state || busy.isNotEmpty() || panel != "history") {
+            error = "当前账号或历史列表已变化，请重新选择对话。"
+            return
+        }
+        execute(destination.task, uri)
     }
     private val stream = StringBuilder()
     private var last = 0L
@@ -343,6 +394,7 @@ class Client(app: Application) : AndroidViewModel(app) {
     init { execute(command("view")) }
     override fun onCleared() {
         clearImportPreview()
+        historyDestination = null
         pendingFile = null
         flushDraft()
         reader.stop()
@@ -482,13 +534,15 @@ class Client(app: Application) : AndroidViewModel(app) {
                         panel = "index"
                     }
                     op == "mark" -> {
-                        // Only replace the edited row. Retain search, cursor and scroll position.
+                        // Retain the chat cursor while keeping the corresponding history badge current.
                         val turns = state.getJSONArray("turns")
                         val index = turns.rows().indexOfFirst { it.getString("id") == result.getString("turn") }
                         if (index >= 0) {
                             val old = turns.getJSONObject(index)
                             turns.put(index, JSONObject(old, old.keys().asSequence().toList().toTypedArray())
                                 .put("marks", result.getString("marks")))
+                            state.getJSONArray("chats").rows().firstOrNull { it.getString("id") == chat }
+                                ?.put("marked", result.getBoolean("marked"))
                             state = JSONObject(state, state.keys().asSequence().toList().toTypedArray())
                         }
                     }
@@ -612,7 +666,7 @@ class MainActivity : ComponentActivity() {
     val web = active?.optBoolean("web") == true
     val gpt = active?.optBoolean("chatgpt") == true
     val local = active?.optBoolean("local") == true
-    val idle = vm.busy.isEmpty()
+    val idle = vm.busy.isEmpty() && !vm.awaitingHistoryFile
     fun handleFile(uri: Uri?) {
         val task = vm.pendingFile
         vm.pendingFile = null
@@ -626,6 +680,9 @@ class MainActivity : ComponentActivity() {
     val attachment = rememberLauncherForActivityResult(CreateDocument("application/octet-stream"), ::handleFile)
     val transcript = rememberLauncherForActivityResult(CreateDocument("text/markdown"), ::handleFile)
     val restore = rememberLauncherForActivityResult(OpenDocument(), ::handleFile)
+    // Register outside the sheet so rotation or dismissal never routes a result to another picker.
+    val historyJson = rememberLauncherForActivityResult(CreateDocument("application/json"), vm::finishHistoryExport)
+    val historyMarkdown = rememberLauncherForActivityResult(CreateDocument("text/markdown"), vm::finishHistoryExport)
     if (vm.busy == "import" || vm.busy == "applyImport") {
         AlertDialog(onDismissRequest = {}, title = {
             Text(if (vm.busy == "import") "正在检查备份和配置" else "正在导入所选账号")
@@ -713,7 +770,7 @@ class MainActivity : ComponentActivity() {
             }
             Text("v${BuildConfig.VERSION_NAME}", Modifier.padding(start = 8.dp),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton({vm.panel = "history"}, enabled = idle && active != null) { Text("历史") }
+            TextButton(vm::openHistory, enabled = idle && active != null) { Text("历史") }
             TextButton({vm.view()}, enabled = idle && vm.chat.isNotEmpty()) { Text("新对话") }
         }
     }) { padding ->
@@ -948,7 +1005,12 @@ class MainActivity : ComponentActivity() {
                             TextButton({vm.exportScope="all"},enabled=idle && active!=null){Text("导出全部")}
                         }
                     }
-                    "history" -> HistoryPanel(vm)
+                    "history" -> HistoryPanel(vm) { format ->
+                        when (format) {
+                            HistoryFormat.JSON -> historyJson.launch("my-grok-history.json")
+                            HistoryFormat.MARKDOWN -> historyMarkdown.launch("my-grok-history.md")
+                        }
+                    }
                     "edit" -> Editor(vm, idle)
                     else -> {
                         Text(when(vm.panel) {

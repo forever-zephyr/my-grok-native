@@ -14,7 +14,21 @@ namespace detail {
 Text addProfile(Db& d, const Profile& p) {
     return Query(d,"INSERT INTO profiles(name,model,proxy) VALUES(?,?,?) RETURNING id",{p.name,p.model,p.proxy}).one();
 }
-Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
+// Only an omitted selection may mean a full backup. An explicit empty list
+// must fail so a cancelled selection cannot export the rest of the account.
+Json exportSelection(Db& d,const Json& request,const Text& owner,const Text& chat){
+    if(request.contains("ids")){
+        require(chat.empty() && !request.value("config",false),"请只选择一种导出范围");
+        const auto& ids=request.at("ids");
+        checkChatSelection(d,owner,ids);
+        return ids;
+    }
+    if(chat.empty()) return Json::array();
+    auto ids=Json::array({chat});
+    checkChatSelection(d,owner,ids);
+    return ids;
+}
+Json backup(Db& d,const Text& owner,const Json& ids,bool originals) {
     size_t bytes=0;
     Json accounts=Json::array();
     size_t cost=0;
@@ -28,18 +42,23 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
         if(webProfile(d,profiles.get(0))) p["web"]=true;
         if(chatGPT(d,profiles.get(0))) p["chatgpt"]=true;
         if(localProfile(d,profiles.get(0))) p["local"]=true;
-        if(chat.empty()) ChatContext::read(d,profiles.get(0),{}).exportTo(p);
-        if(chat.empty() && Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{profiles.get(0)}).next()) p["follow"]=false;
-        if(chat.empty()){
+        if(ids.empty()){
+            ChatContext::read(d,profiles.get(0),{}).exportTo(p);
+            if(Query(d,"SELECT 1 FROM manual_scroll WHERE owner=?",{profiles.get(0)}).next()) p["follow"]=false;
             auto prefs=preferences(d,profiles.get(0));
             if(prefs!=defaultPreferences()) p["preferences"]=std::move(prefs);
         }
-        exportFolders(d,profiles.get(0),chat,p);
+        exportFolders(d,profiles.get(0),ids,p);
         auto favorites=favoriteModels(d,profiles.get(0));
         if(!favorites.empty()) p["favorites"]=std::move(favorites);
         bound(p);
-        Query chats(d,"SELECT id,title,model,EXISTS(SELECT 1 FROM pinned_chats WHERE chat=chats.id),"
-                      "(SELECT name FROM folders JOIN filed_chats ON folder=folders.id WHERE chat=chats.id) FROM chats WHERE owner=? AND (?='' OR id=?) ORDER BY rowid",{profiles.get(0),chat,chat});
+        // json_each.key preserves the order shown in the export confirmation.
+        const Text columns="SELECT c.id,c.title,c.model,EXISTS(SELECT 1 FROM pinned_chats WHERE chat=c.id),"
+                           "(SELECT name FROM folders JOIN filed_chats ON folder=folders.id WHERE chat=c.id) ";
+        Query chats=ids.empty()?
+            Query(d,(columns+"FROM chats c WHERE c.owner=? ORDER BY c.rowid").c_str(),{profiles.get(0)}):
+            Query(d,(columns+"FROM json_each(?) s CROSS JOIN chats c ON c.id=s.value WHERE c.owner=? ORDER BY s.key").c_str(),
+                  {ids.dump(),profiles.get(0)});
         while(chats.next()){
             Json chat={{"title",chats.get(1)},{"model",chats.get(2)},{"turns",Json::array()}};
             if(p.contains("chatgpt")){
@@ -62,7 +81,7 @@ Json backup(Db& d,const Text& owner,const Text& chat,bool originals) {
             }
             p["chats"].push_back(std::move(chat));
         }
-        require(chat.empty() || !p["chats"].empty(),"当前账号下没有此对话");
+        require(ids.empty() || p.at("chats").size()==ids.size(),"所选对话已变化，请重新选择");
         accounts.push_back(std::move(p));
     }
     require(!accounts.empty(),"没有可导出的账号");
@@ -347,9 +366,13 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         }
         if(op=="transcript") {
             d.exec("BEGIN");
-            auto text=transcript(d,owner,chat);
+            auto ids=exportSelection(d,j,owner,chat);
+            require(!ids.empty(),"请先选择要导出的对话");
+            require(j.value("password","").empty() && !j.value("originals",false) && !j.value("config",false),
+                    "Markdown 仅支持明文问答，需要加密或附件请导出 JSON 备份");
+            auto text=transcript(d,owner,ids);
             d.exec("COMMIT");
-            Json result;
+            Json result={{"exportedChats",ids.size()}};
             result["markdown"]=std::move(text);
             return result;
         }
@@ -362,13 +385,17 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             require(!originals || !password.empty(),"包含附件时请设置备份密码");
             bool config=j.value("config",false);
             require(!config || (!originals && chat.empty()));
-            auto file=config?configuration(d,owner):backup(d,owner,chat,originals);
+            auto ids=exportSelection(d,j,owner,chat);
+            auto file=config?configuration(d,owner):backup(d,owner,ids,originals);
             require(!file.at("accounts").empty(),"没有可导出的账号");
             d.exec("COMMIT");
             if(!password.empty()) file=encryptBackup(file,password);
-            return {{"backup",std::move(file)}};
+            Json result;
+            if(!ids.empty()) result["exportedChats"]=ids.size();
+            result["backup"]=std::move(file);
+            return result;
         }
-        if(op=="view") return snapshot(d,owner,chat,page,j.value("search",""),j.value("before",""));
+        if(op=="view") return snapshot(d,owner,chat,page,j.value("search",""),j.value("before",""),j.value("historyFilter",""));
         if(!owner.empty() && (op=="probe" || op=="send" || op=="models") && webProfile(d,owner))
             throw Error{"官网记录不使用 API，请在官网提问后粘贴回复"};
         Text warning;
@@ -583,9 +610,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
             } else if(op=="version") {
                 selectVersion(d,j);
             } else if(op=="pin") {
-                Query(d,"SELECT id FROM chats WHERE id=? AND owner=?",{chat,owner}).one();
-                if(j.at("enabled").get<bool>()) Query(d,"INSERT OR IGNORE INTO pinned_chats(chat) VALUES(?)",{chat}).next();
-                else Query(d,"DELETE FROM pinned_chats WHERE chat=?",{chat}).next();
+                pinChats(d,owner,Json::array({chat}),j.at("enabled").get<bool>());
             } else if(op=="rename") {
                 auto title=trim(field(j,"title",256));
                 require(title.find_first_of("\r\n\t")==Text::npos,"标题不能换行");
@@ -623,10 +648,11 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         if(op=="loginGPT" || op=="save" || op=="saveLocal" || op=="saveWeb" || op=="activate" || op=="import" || op=="logout" || op=="deleteAccount"){
             if(!owner.empty()) selectAccount(d,owner);
         }
-        auto result=(op=="version" || op=="context" || op=="organize" || op=="deleteTurn")?snapshot(d,owner,chat,page,j.value("search",""),j.value("before","")):
+        auto result=(op=="version" || op=="context" || op=="organize" || op=="deleteTurn" || op=="pin")?
+                    snapshot(d,owner,chat,page,j.value("search",""),j.value("before",""),j.value("historyFilter","")):
                                   snapshot(d,owner,chat,0);
         if(op=="deleteTurn" && result.at("turns").empty() && !j.value("before","").empty())
-            result=snapshot(d,owner,chat,page,j.value("search",""));
+            result=snapshot(d,owner,chat,page,j.value("search",""),"",j.value("historyFilter",""));
         if(op=="import"){
             require(!cancel,"导入已取消");
             reportImport(result,imported,"backup",stats.summary());

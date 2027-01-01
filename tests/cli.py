@@ -101,6 +101,102 @@ def check_import_review(directory):
         env['MYGROK_BACKUP_PASSWORD'] = password
 
 
+def check_history_tools(directory):
+    directory.mkdir()
+    source = ('--db', directory / 'history.db')
+
+    def read(*args):
+        return json.loads(run(*source, *args).stdout)
+
+    owner = read('web', 'Notebook')['owner']
+    first = read('record', 'Red topic', 'Answer One')['chat']
+    follow_up = read('--chat', first, 'record', 'Follow up', 'Needle in the answer')
+    second = read('record', 'Blue topic', 'Answer Two')['chat']
+    read('record', 'Unselected', 'Omitted answer')
+    run(*source, 'exec', stdin=json.dumps(dict(op='mark', owner=owner, chat=first,
+                                             turn=follow_up['turns'][-1]['id'], side='a', enabled=True)))
+    run(*source, 'exec', stdin=json.dumps(dict(op='draft', owner=owner, chat=second, text='private-draft',
+                                             fork='', previous='')))
+    draft = read('history', '--filter', 'draft')
+    assert [row['id'] for row in draft] == [second]
+    assert draft[0]['hasDraft'] and not draft[0]['marked'] and draft[0]['turnCount'] == 1
+    marked = read('history', '1', '--filter', 'marked', '--search', 'NEEDLE')
+    assert [row['id'] for row in marked] == [first]
+    assert marked[0]['marked'] and marked[0]['turnCount'] == 2
+    assert not read('history', '2', '--filter', 'marked')
+    assert not read('history', '--search', 'Blue', '--filter', 'marked')
+    assert not read('history', '--search', 'private-draft')
+    assert len(read('history', '--search', 'topic')) == 2
+    for args in [('--filter',), ('--filter', 'all'), ('--filter', 'draft', '--filter', 'pinned'),
+                 ('--search', ' '), ('--search', '--filter'), ('--search', 'a', '--search', 'b'),
+                 ('--filter', 'marked', '2'), ('--unknown',)]:
+        run(*source, 'history', *args, fail=True)
+
+    read('web', 'Other')
+    foreign = read('record', 'Other account', 'Other answer')['chat']
+    assert not read('history', '--filter', 'marked')
+    assert read('--owner', owner, 'history', '--filter', 'marked') == marked
+    run(*source, 'use', owner)
+    too_many = [f'{index:032x}' for index in range(51)]
+    for args in [(first,), ('--confirm',), ('--confirm', first, second, foreign), ('--confirm', first, first),
+                 ('--confirm', first, '--confirm'), ('--confirm', *too_many)]:
+        run(*source, 'pin', *args, fail=True)
+    run(*source, '--chat', first, 'pin', '--confirm', second, fail=True)
+    assert not read('history', '--filter', 'pinned')
+    message = run(*source, 'pin', '--confirm', first, second)
+    assert '2 条对话' in message.stdout and 'topic' not in message.stdout
+    run(*source, 'unpin', '--confirm', first, foreign, fail=True)
+    assert {row['id'] for row in read('history', '--filter', 'pinned')} == {first, second}
+    assert [row['id'] for row in read('history', '--filter', 'pinned', '--search', 'Blue')] == [second]
+
+    rejected = directory / 'must not exist'
+    for command in ('export', 'markdown'):
+        for args in [(first,), ('--chats',), ('--chats', first, first), ('--chats', first, foreign),
+                     ('--chats', first, '--chats', second), ('--chats', *too_many)]:
+            run(*source, command, rejected, *args, fail=True)
+        run(*source, '--chat', first, command, rejected, '--chats', second, fail=True)
+    run(*source, 'config', rejected, '--chats', first, fail=True)
+    run(*source, 'markdown', rejected, fail=True)
+    run(*source, '--owner', '', 'export', rejected, fail=True)
+    run(*source, '--owner', owner, '--chat', '', 'export', rejected, fail=True)
+    assert not rejected.exists()
+
+    selected = directory / 'selected chats.json'
+    single = directory / 'single.json'
+    password = env.pop('MYGROK_BACKUP_PASSWORD')
+    try:
+        run(*source, 'export', selected, '--chats', second, first)
+        run(*source, '--owner', owner, '--chat', first, 'export', single)
+    finally:
+        env['MYGROK_BACKUP_PASSWORD'] = password
+    accounts = json.loads(selected.read_text())['accounts']
+    assert len(accounts) == 1 and accounts[0]['name'] == 'Notebook'
+    assert [row['title'] for row in accounts[0]['chats']] == ['Blue topic', 'Red topic']
+    assert 'private-draft' not in selected.read_text()
+    assert [row['title'] for row in json.loads(single.read_text())['accounts'][0]['chats']] == ['Red topic']
+    # Explicit owner overrides the active account without switching it.
+    read('web', 'Now active')
+    scoped = (*source, '--owner', owner)
+    markdown = directory / 'notes with spaces.md'
+    output = run(*scoped, '--debug', 'markdown', markdown, '--chats', second, first)
+    assert '明文' in output.stderr and not output.stdout and 'Answer Two' not in output.stderr
+    text = markdown.read_text()
+    assert markdown.stat().st_mode & 0o077 == 0 and text.index('Answer Two') < text.index('Answer One')
+    assert 'Needle in the answer' in text and 'Omitted answer' not in text and 'private-draft' not in text
+    run(*scoped, 'markdown', markdown, '--chats', first, fail=True)
+    assert markdown.read_text() == text
+    encrypted = directory / 'selected encrypted.json'
+    run(*scoped, 'export', encrypted, '--chats', first)
+    assert 'Red topic' not in encrypted.read_text() and json.loads(encrypted.read_text())['format'] == 'my-grok-encrypted'
+    restored = json.loads(run('--db', directory / 'copy.db', 'import', encrypted).stdout)
+    assert len(restored['accounts']) == 1 and len(restored['chats']) == 1
+    chat = restored['chats'][0]
+    assert chat['title'] == 'Red topic' and chat['marked'] and chat['pinned'] and chat['turnCount'] == 2
+    run(*scoped, 'unpin', '--confirm', second, first)
+    assert not read('--owner', owner, 'history', '--filter', 'pinned')
+    assert not read('history')
+
+
 class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         assert self.path == '/v1/chat/completions'
@@ -116,7 +212,8 @@ with tempfile.TemporaryDirectory() as work:
     for flag in ('--version', '--verison', '-v'):
         assert run(flag).stdout.strip() == 'My Grok Native v' + version
     help_text = run('-h').stdout
-    for flag in ('--db', '-color', '--debug', '--verison', '示例', '默认', 'preview 路径', '--receipt', '从 0 开始'):
+    for flag in ('--db', '-color', '--debug', '--verison', '示例', '默认', 'preview 路径', '--receipt', '从 0 开始',
+                 '--filter draft|pinned|marked', '--search', '--chats', 'markdown 路径', 'pin --confirm', 'unpin --confirm'):
         assert flag in help_text
     for flag in ('-d', '-debug', '--debug'):
         assert '[DEBUG]' in run(flag, '-color', 'accounts').stderr
@@ -165,6 +262,7 @@ with tempfile.TemporaryDirectory() as work:
     restored = json.loads(run('--db', Path(work, 'copy.db'), 'import', backup).stdout)
     assert len(restored['importedAccounts']) == 3
     check_import_review(Path(work, 'import review'))
+    check_history_tools(Path(work, 'history tools'))
     assert len(json.loads(run('exec', stdin='{"op":"view"}').stdout)['accounts']) == 3
     assert json.loads(run('search', 'TWO').stdout)['items'][0]['name'] == 'offline'
     run('search', 'abc', '0', fail=True)
@@ -186,4 +284,4 @@ with tempfile.TemporaryDirectory() as work:
     run('proxy', 'http://localhost:8888', '--confirm', spare)
     assert next(p for p in json.loads(run().stdout) if p['id'] == spare)['route'] == 'HTTP'
     run('proxy', 'direct', '--confirm', spare)
-    print('Packaged CLI: version, logs, vault, chat, history, encrypted restore passed')
+    print('Packaged CLI: version, logs, vault, chat, history filters, batch pin, exports and encrypted restore passed')
