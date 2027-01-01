@@ -83,7 +83,7 @@ struct ImportReview {
         Wide text=actionLabel(item)+L" · "+typeLabel(item)+L" · "+field(item,"name");
         if(!problem.empty()) text+=L"\r\n"+problem;
         if(!previous.empty() && previous!=field(item,"name")) text+=L"\r\n本机原名称："+previous;
-        if(item.at("action")=="rename") text+=L"（自动加序号，不覆盖同名账号）";
+        if(item.at("action")=="rename") text+=L"（按文件顺序追加，重名时自动加序号）";
         if(report.at("importKind")=="backup")
             text+=L"\r\n"+std::to_wstring(item.value("chats",0))+L" 个对话 · "+
                   std::to_wstring(item.value("turns",0))+L" 轮问答";

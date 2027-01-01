@@ -608,12 +608,33 @@ class ClientTest {
             ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "importReview" }
             ui.onNodeWithText("配置已合并").assertExists()
             ui.onNodeWithText("完成").performScrollTo().performClick()
-            ui.runOnIdle {
+            val newChatOwner = ui.runOnIdle {
                 Assert.assertEquals(owner, client.owner)
                 Assert.assertTrue(chat.isNotEmpty())
                 Assert.assertEquals(chat, client.chat)
                 Assert.assertEquals(count, client.accounts.size)
+                client.accounts.single { it.getString("name") == "Extra" }.getString("id")
+            }
+            // Opening a new chat via view() leaves the last activated account in storage.
+            ui.runOnIdle { client.view(newChatOwner) }
+            ui.waitUntil(15000) { client.busy.isEmpty() && client.owner == newChatOwner && client.chat.isEmpty() }
+            ui.runOnIdle {
+                client.draft = "pending text"
+                client.tools = setOf("web_search")
                 client.files = listOf(Pick("pending.txt", "keep".encodeToByteArray()))
+            }
+            preview()
+            ui.onNodeWithText("已选 1 个账号 · 配置无变化").assertExists()
+            ui.onNodeWithText("未发送的附件", substring = true).assertDoesNotExist()
+            ui.onNodeWithText("确认合并").performScrollTo().performClick()
+            ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "importReview" }
+            ui.onNodeWithText("完成").performScrollTo().performClick()
+            ui.runOnIdle {
+                Assert.assertEquals(newChatOwner, client.owner)
+                Assert.assertEquals("", client.chat)
+                Assert.assertEquals("pending text", client.draft)
+                Assert.assertEquals("pending.txt", client.files.single().name)
+                Assert.assertEquals(setOf("web_search"), client.tools)
             }
             val backup = """{"format":"my-grok-native","version":1,"accounts":[
                 {"web":true,"name":"Review Web","model":"grok-web","proxy":"","chats":[]},

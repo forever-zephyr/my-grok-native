@@ -187,7 +187,7 @@ class Client(app: Application) : AndroidViewModel(app) {
         if (busy.isNotEmpty() || panel != "importPreview" || selection.isEmpty()) return
         val task = command("applyImport").put("password", source.password).put("originals", source.originals)
             .put("receipt", report.getString("receipt")).put("selection", JSONArray(selection))
-        if (report.getString("importKind") == "config" && owner.isNotEmpty() && chat.isNotEmpty()) {
+        if (report.getString("importKind") == "config" && owner.isNotEmpty()) {
             task.put("returnOwner", owner).put("returnChat", chat)
         }
         execute(task, source.uri)

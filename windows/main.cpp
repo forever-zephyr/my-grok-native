@@ -824,7 +824,7 @@ void finish(){
         if(result==IDOK && !review.selection.empty()){
             source->options["selection"]=std::move(review.selection);
             source->options["receipt"]=std::move(report.at("receipt"));
-            if(report.at("importKind")=="config" && !from(state,"owner").empty() && !from(state,"chat").empty()){
+            if(report.at("importKind")=="config" && !from(state,"owner").empty()){
                 source->options["returnOwner"]=state.at("owner");
                 source->options["returnChat"]=state.at("chat");
             }

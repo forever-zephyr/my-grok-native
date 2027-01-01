@@ -187,6 +187,13 @@ void checkConfiguration(Json file){
     local["accounts"][first]["name"]="Travel revised";
     CHECK(target.exportFile(true)==local);
     CHECK(target.call({{"op","view"},{"owner",first},{"chat",chat}}).at("turns").at(0).at("a")=="private-local");
+    // A view-only switch to a new conversation need not change the persisted active account.
+    target.call({{"op","activate"},{"owner",second}});
+    foreground["receipt"]=target.review(changes).at("receipt");
+    foreground["returnChat"]="";
+    applied=target.raw("APPLY!\n"+foreground.dump()+"\n"+changes);
+    CHECK(applied.at("owner")==first && applied.at("chat")=="");
+    CHECK(target.call({{"op","view"}}).at("owner")==second);
 }
 }
 

@@ -169,7 +169,7 @@ private val previewSelectionSaver = Saver<Set<Int>, IntArray>(save = { it.toIntA
         }
     }
     val hidden = chosen.size - results.count { it.selectable && it.index in checked }
-    PreviewSummary(chosen, hidden, pendingExtras = !config && pendingExtras)
+    PreviewSummary(chosen, hidden, config, pendingExtras)
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
         TextButton(cancel, enabled = idle) { Text("取消导入") }
         Button({
@@ -206,21 +206,26 @@ private val previewSelectionSaver = Saver<Set<Int>, IntArray>(save = { it.toIntA
     }
 }
 
-@Composable private fun PreviewSummary(chosen: List<PreviewAccount>, hidden: Int, pendingExtras: Boolean) {
+@Composable private fun PreviewSummary(chosen: List<PreviewAccount>, hidden: Int, config: Boolean, pendingExtras: Boolean) {
     val duplicates = chosen.count { it.action == "rename" }
     val merges = chosen.count { it.action == "merge" }
     val proxies = chosen.count { it.hasProxy }
     val prompts = chosen.count { it.hasPrompt }
     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("已选 ${chosen.size} 个账号 · ${chosen.sumOf { it.chats }} 个对话",
+            val counts = when {
+                !config -> "${chosen.sumOf { it.chats }} 个对话"
+                chosen.isEmpty() -> "请选择要合并的账号"
+                chosen.all { it.action == "same" } -> "配置无变化"
+                else -> "新增 ${chosen.count { it.action == "add" }} · 更新 $merges"
+            }
+            Text("已选 ${chosen.size} 个账号 · $counts",
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleMedium)
             if (hidden > 0) Text("其中 $hidden 个已选账号未显示，确认后也会导入。", style = MaterialTheme.typography.bodySmall)
-            if (duplicates > 0) Text("$duplicates 个同名账号将另存为副本。", style = MaterialTheme.typography.bodySmall)
-            if (merges > 0) Text("$merges 个本机账号的设置将更新。", style = MaterialTheme.typography.bodySmall)
+            if (duplicates > 0) Text("$duplicates 个账号可能重名，按文件顺序追加，重名时自动加序号。", style = MaterialTheme.typography.bodySmall)
             if (proxies > 0) Text("$proxies 个账号带有代理地址。连接会经过代理，请确认其可信。", style = MaterialTheme.typography.bodySmall)
             if (prompts > 0) Text("$prompts 个账号含系统提示词。请在使用前核对内容，避免影响回复。", style = MaterialTheme.typography.bodySmall)
-            if (pendingExtras) Text("导入可能切换账号，未发送的附件和本次选择的工具会清空。",
+            if (pendingExtras && !config) Text("追加后会打开恢复的账号，未发送的附件和本次选择的工具会清空。",
                 style = MaterialTheme.typography.bodySmall)
         }
     }

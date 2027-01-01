@@ -560,7 +560,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                     for(auto it=entries.begin();it!=entries.end();++it) imported.push_back(it.key());
                     // A settings merge should not close an open conversation or drop its unsent attachments.
                     const bool retain=request.apply && request.options.contains("returnOwner");
-                    auto result=retain?snapshot(d,field(request.options,"returnOwner",32),field(request.options,"returnChat",32),0):
+                    auto result=retain?snapshot(d,field(request.options,"returnOwner",32),field(request.options,"returnChat",32,true),0):
                                        snapshot(d,"","",0);
                     reportImport(result,imported,"config","配置已按账号 ID 合并，保留对话和本机凭据。请核对导入的提示词。");
                     require(!cancel,"导入已取消");
