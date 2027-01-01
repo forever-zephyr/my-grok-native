@@ -4,12 +4,21 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
@@ -96,65 +105,153 @@ import org.json.JSONObject
     }
 }
 
+private const val ModelPageSize = 24
+private val manualModelId = Regex("[A-Za-z0-9_.:-]{1,128}")
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun ChooseModel(vm: Client) {
-    val selected = vm.state.optString("model").ifEmpty { vm.current?.getString("model").orEmpty() }
-    var query by remember { mutableStateOf("") }
-    val favorites = vm.state.getJSONArray("favorites")
-    val stars = List(favorites.length()) { favorites.getString(it) }
-    val gpt = vm.current?.optBoolean("chatgpt") == true
-    val choices = (if (gpt) vm.models else (stars + selected + vm.models).distinct()).filter {
-        it.contains(query.trim(), true) || vm.modelNames.optString(it).contains(query.trim(), true)
+    val active = remember(vm.state) { vm.current }
+    val selectedId = vm.state.optString("model").ifBlank { active?.optString("model").orEmpty() }.trim()
+    var query by rememberSaveable(vm.owner, vm.chat) { mutableStateOf("") }
+    var onlyFavorites by rememberSaveable(vm.owner, vm.chat) { mutableStateOf(false) }
+    var limit by rememberSaveable(vm.owner, vm.chat, query, onlyFavorites) { mutableIntStateOf(ModelPageSize) }
+    val focus = LocalFocusManager.current
+    val stars = remember(vm.state) {
+        val favorites = vm.state.optJSONArray("favorites")
+        buildSet<String> {
+            if (favorites != null) for (i in 0 until favorites.length()) {
+                val id = favorites.optString(i).trim()
+                if (id.isNotEmpty()) add(id)
+            }
+        }
     }
+    val gpt = active?.optBoolean("chatgpt") == true
+    val catalog = remember(vm.models) { vm.models.map { it.trim() }.filter(String::isNotEmpty).toSet() }
+    // For ChatGPT neither an old selection nor a saved favorite grants access to a model.
+    val allowedCurrent = selectedId.isNotEmpty() && (!gpt || selectedId in catalog)
+    val ordered = remember(vm.models, selectedId, stars, gpt) {
+        buildSet<String> {
+            if (allowedCurrent) add(selectedId)
+            for (id in stars) if (!gpt || id in catalog) add(id)
+            addAll(catalog)
+        }.toList()
+    }
+    val input = query.trim()
+    val names = vm.modelNames
+    val choices = remember(ordered, names, stars, input, onlyFavorites) {
+        val words = input.split(Regex("\\s+")).filter(String::isNotEmpty)
+        ordered.filter { id ->
+            (!onlyFavorites || id in stars) && words.all { word ->
+                id.contains(word, true) || names.optString(id).contains(word, true)
+            }
+        }
+    }
+    val manual = !gpt && input.isNotEmpty()
+    val validId = manualModelId.matches(input)
     val idle = vm.busy.isEmpty()
+    fun clearFilters() {
+        query = ""
+        onlyFavorites = false
+        focus.clearFocus()
+    }
     fun update(id: String) {
+        focus.clearFocus()
         vm.execute(command("switchModel", vm.owner, vm.chat).put("model", id))
     }
     Text(if (vm.chat.isEmpty()) "新对话默认模型" else "切换当前对话模型", style = MaterialTheme.typography.headlineSmall)
     if (gpt) TextButton(vm::managePlan) { Text("使用 ChatGPT 套餐 · 管理额度 ↗") }
-    Text("当前模型 · $selected", style = MaterialTheme.typography.labelLarge)
+    if (allowedCurrent) Text("当前模型 · $selectedId", maxLines = 2, overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
     OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text(if (gpt) "搜索可用模型" else "搜索或输入模型 ID") })
-    Row {
+        label = { Text(if (gpt) "搜索可用模型" else "搜索或输入模型 ID", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        trailingIcon = { if (query.isNotEmpty()) TextButton({ query = "" }) { Text("清空搜索") } })
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(onlyFavorites, { onlyFavorites = !onlyFavorites; focus.clearFocus() }, { Text("只看收藏") })
+        if (manual) TextButton({ update(input) }, enabled = idle && validId) { Text("使用输入的 ID") }
         if (vm.busy == "models") TextButton(vm::cancel) { Text("停止加载") }
         else TextButton({ vm.execute(command("models", vm.owner)) },
-            enabled = idle && vm.current?.optBoolean("ready") == true) { Text("刷新可用模型") }
-        if (!gpt && query.isNotBlank()) TextButton({ update(query.trim()) }, enabled = idle) { Text("使用输入的 ID") }
+            enabled = idle && active?.optBoolean("ready") == true) { Text("刷新可用模型") }
     }
-    if (choices.isEmpty() && idle) Text(if (gpt) "没有匹配的模型，请刷新" else "没有匹配的模型，可直接填写完整 ID")
-    choices.take(100).forEach { id ->
-        Surface(onClick = { update(id) }, enabled = idle, shape = RoundedCornerShape(18.dp),
-            color = if (selected == id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(vm.modelNames.optString(id, id), Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                TextButton({
-                    vm.execute(command("favorite", vm.owner, vm.chat).put("model",id).put("enabled",id !in stars))
-                }, enabled = idle) { Text(if (id in stars) "取消收藏" else "收藏") }
+    if (manual && !validId) Text("模型 ID 仅支持 1 至 128 个英文字母、数字或 -_.:",
+        style = MaterialTheme.typography.bodySmall,
+        color = if (choices.isEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+    if (choices.isEmpty() && idle) {
+        Text(when {
+            onlyFavorites -> "没有匹配的收藏模型"
+            gpt -> "没有匹配的模型，请刷新"
+            else -> "没有匹配的模型，可直接填写完整 ID"
+        })
+        if (onlyFavorites || query.isNotEmpty()) TextButton(::clearFilters) { Text("清空筛选") }
+    } else if (choices.isNotEmpty()) {
+        Text("显示 ${minOf(choices.size, limit)} / ${choices.size} 个模型",
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    choices.take(limit).forEach { id ->
+        key(id) {
+            val name = names.optString(id).trim().ifBlank { id }
+            val current = selectedId == id
+            Surface(onClick = { update(id) }, modifier = Modifier.semantics { selected = current },
+                enabled = idle, shape = RoundedCornerShape(18.dp),
+                color = if (current) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (name != id) Text(id, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton({
+                        vm.execute(command("favorite", vm.owner, vm.chat).put("model",id).put("enabled",id !in stars))
+                    }, enabled = idle) { Text(if (id in stars) "取消收藏" else "收藏") }
+                }
             }
         }
     }
-    if (choices.size > 100) Text("已显示前 100 项，请输入关键词缩小范围")
+    if (choices.size > limit) TextButton({ limit += ModelPageSize }) {
+        Text("显示更多模型（还剩 ${choices.size - limit}）")
+    }
 }
 
 @Composable internal fun BackupPassword(importing: Boolean, config: Boolean, dismiss: () -> Unit, proceed: (String,Boolean) -> Unit) {
     var password by remember { mutableStateOf("") }
     var originals by remember { mutableStateOf(false) }
     var again by remember { mutableStateOf("") }
-    val valid = password.isEmpty() || password.encodeToByteArray().size in 12..256
-    val match = importing || password.isEmpty() || password == again
-    val keyboard = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password)
-    val mask = androidx.compose.ui.text.input.PasswordVisualTransformation()
+    val bytes = remember(password) { password.encodeToByteArray().size }
+    val validLength = password.isEmpty() || bytes in 12..256
+    val passwordNewline = '\r' in password || '\n' in password
+    val confirmationNewline = !importing && ('\r' in again || '\n' in again)
+    val match = importing || password == again
+    // Keep both fields visible until both are empty so clearing just the first cannot enable plain export.
+    val confirming = !importing && (password.isNotEmpty() || again.isNotEmpty())
+    val canProceed = validLength && !passwordNewline && !confirmationNewline && match &&
+        (importing || !originals || password.isNotEmpty())
+    val keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done)
+    val mask = PasswordVisualTransformation()
     AlertDialog(onDismissRequest = dismiss,
         title = { Text(if (importing) "导入备份或配置" else if (config) "仅导出配置" else "备份保护") },
         text = {
+            val focus = LocalFocusManager.current
+            val actions = KeyboardActions(onDone = { focus.clearFocus() })
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (importing) "配置按 ID 更新同一账号，完整备份追加账号。加密文件请输入密码，普通文件留空。"
                      else if (config) "包含提示词和代理地址，不含对话与凭据。留空会导出明文。"
                      else "建议设置密码。留空将导出明文对话和提示词。请妥善保管密码，遗忘后无法找回。")
-                OutlinedTextField(password,{password=it}, singleLine=true, label={Text("备份密码（可选）")},
-                    keyboardOptions=keyboard, visualTransformation=mask, isError=!valid)
-                if(!valid) Text("密码长度须为 12 至 256 个 UTF-8 字节")
-                if(!importing && password.isNotEmpty()) OutlinedTextField(again,{again=it}, singleLine=true,
-                    label={Text("确认密码")},keyboardOptions=keyboard,visualTransformation=mask,isError=again.isNotEmpty() && !match)
+                OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("备份密码（可选）") },
+                    supportingText = { Text("$bytes / 256 个 UTF-8 字节") },
+                    keyboardOptions = if (importing) keyboard else keyboard.copy(imeAction = ImeAction.Next),
+                    keyboardActions = actions, visualTransformation = mask, isError = passwordNewline || !validLength)
+                if (!validLength && !passwordNewline) Text("密码长度须为 12 至 256 个 UTF-8 字节",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                if (confirming) OutlinedTextField(again, { again = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("确认密码") }, keyboardOptions = keyboard, keyboardActions = actions,
+                    visualTransformation = mask, isError = confirmationNewline || (again.isNotEmpty() && !match))
+                if (passwordNewline || confirmationNewline) Text("密码不能包含换行",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                else if (!match && again.isNotEmpty()) Text("两次输入的密码不一致",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 if (!config) Surface(onClick={originals=!originals},shape=MaterialTheme.shapes.large,
                     color=MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -166,7 +263,7 @@ import org.json.JSONObject
                     else "附件合计最多 8 MiB，必须设置备份密码。",style=MaterialTheme.typography.bodySmall)
             }
         },
-        confirmButton = { TextButton({proceed(password,originals)}, enabled=valid && match && (importing || !originals || password.isNotEmpty())){
+        confirmButton = { TextButton({proceed(password,originals)}, enabled=canProceed){
             Text(if(importing) "选择文件" else if(password.isEmpty()) "明文导出" else "加密导出")
         }},
         dismissButton = { TextButton(dismiss){Text("取消")} })

@@ -166,6 +166,26 @@ class Client(app: Application) : AndroidViewModel(app) {
     var quoteFocus by mutableStateOf(false)
     var partial by mutableStateOf("")
     var panel by mutableStateOf("")
+    internal var importReview by mutableStateOf<ImportReview?>(null)
+        private set
+    private var editingImport = false
+    internal fun setupImportedAccount(account: JSONObject) {
+        if (account.optString("id") !in (importReview?.ids ?: return) || account.accountSetupReason() == null) return
+        editingImport = true
+        if (account.optBoolean("chatgpt")) editGPT(account) else edit(account)
+    }
+    internal fun closeAccountEditor() {
+        panel = if (editingImport && importReview != null) "importReview" else ""
+        editingImport = false
+    }
+    internal fun dismissPanel() {
+        editingImport = false
+        panel = ""
+    }
+    internal fun finishImportReview() {
+        importReview = null
+        dismissPanel()
+    }
     var editing by mutableStateOf<JSONObject?>(null)
     var manualAnswer by mutableStateOf("")
         private set
@@ -455,6 +475,15 @@ class Client(app: Application) : AndroidViewModel(app) {
                         messageIndex = JSONObject()
                         state = result
                         panel = when {
+                            op == "import" -> {
+                                importReview = ImportReview(result)
+                                editingImport = false
+                                "importReview"
+                            }
+                            editingImport && op in listOf("loginGPT", "save", "deleteAccount", "logout") -> {
+                                editingImport = false
+                                "importReview"
+                            }
                             op == "dav" && cmd.optString("action") == "check" -> "dav"
                             op == "favorite" -> "models"
                             op in listOf("labels", "batchProxy", "addAccounts") -> "accounts"
@@ -462,7 +491,7 @@ class Client(app: Application) : AndroidViewModel(app) {
                             else -> ""
                         }
                         if(result.has("warning")) error=result.getString("warning")
-                        if (op == "import" || op == "addAccounts" || op == "syncHistory" || op == "dav") error = result.getString("summary")
+                        if (op == "addAccounts" || op == "syncHistory" || op == "dav") error = result.getString("summary")
                     }
                 }
             } catch (e: CancellationException) {
@@ -772,7 +801,7 @@ class MainActivity : ComponentActivity() {
         val waitingForLogin = vm.panel == "chatgpt" && vm.busy == "loginGPT"
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true,
             confirmValueChange = { it != SheetValue.Hidden || vm.busy != "loginGPT" })
-        ModalBottomSheet(onDismissRequest = { if (idle) vm.panel = "" }, sheetState = sheet,
+        ModalBottomSheet(onDismissRequest = { if (idle) vm.dismissPanel() }, sheetState = sheet,
             sheetGesturesEnabled = !waitingForLogin) {
             val panelScroll = key(vm.panel, vm.messageIndex, vm.usage) { rememberScrollState() }
             // Keep login actions above the system clipboard overlay. The editor may have
@@ -832,8 +861,12 @@ class MainActivity : ComponentActivity() {
                     "batchProxy" -> BatchProxy(vm, idle)
                     "batchImport" -> BatchImport(vm, idle)
                     "globalSearch" -> GlobalSearch(vm, idle)
+                    "importReview" -> ImportReviewPanel(vm, idle)
                     "accounts" -> {
                         Text("账号与备份",style=MaterialTheme.typography.headlineSmall)
+                        if (vm.importReview != null) FilledTonalButton(
+                            { vm.panel = "importReview" }, enabled = idle
+                        ) { Text("查看上次导入") }
                         if (active != null) Row(Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton({ vm.panel = "preferences" }, enabled = idle) { Text("外观与快捷开场") }
@@ -866,7 +899,7 @@ class MainActivity : ComponentActivity() {
                             else -> "永久删除此对话？"
                         })
                         Row {
-                            TextButton({vm.panel=""},enabled=idle){Text("取消")}
+                            TextButton(vm::closeAccountEditor,enabled=idle){Text("取消")}
                             Button({
                                 val id=vm.editing!!.getString("id")
                                 val cmd = if (vm.panel == "deleteChat") command(vm.panel, vm.owner, id)

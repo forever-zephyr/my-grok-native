@@ -6,6 +6,7 @@
 #include "versions.hpp"
 #include "context.hpp"
 #include "folders.hpp"
+#include <set>
 
 namespace native {
 namespace detail {
@@ -74,7 +75,7 @@ const Json& array(const Json& j,const char* name) {
     require(a.is_array());
     return a;
 }
-Text restore(Db& d,const Json& file,ImportStats& stats) {
+Text restore(Db& d,const Json& file,ImportStats& stats,std::vector<Text>& imported) {
     require(file.size()==3 && file.at("format")=="my-grok-native" && file.at("version")==1,"无法识别备份版本");
     Text first;
     auto& profiles=array(file,"accounts");
@@ -94,6 +95,7 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
             profile.name=original+tail;
         }
         auto id=addProfile(d,profile);
+        imported.push_back(id);
         if(p.contains("chatgpt")){
             require(p.at("chatgpt")==true && !p.contains("web") && !p.contains("local"),"ChatGPT 配置无效");
             Query(d,"INSERT INTO chatgpt_profiles(owner) VALUES(?)",{id}).next();
@@ -154,6 +156,19 @@ Text restore(Db& d,const Json& file,ImportStats& stats) {
         }
     }
     return first;
+}
+// Report this file's accounts only, using the final state after merging local settings.
+void reportImport(Json& result,const std::vector<Text>& imported,const Text& kind,const Text& summary) {
+    const std::set<Text> ids(imported.begin(),imported.end());
+    size_t pending=0;
+    for(const auto& account:result.at("accounts")) {
+        if(ids.count(account.at("id").get<Text>()) && !account.at("web").get<bool>() &&
+           !account.at("local").get<bool>() && !account.at("ready").get<bool>()) ++pending;
+    }
+    result["importedAccounts"]=imported;
+    result["importKind"]=kind;
+    result["setupCount"]=pending;
+    result["summary"]=summary;
 }
 class Stream {
     Text pending,data;
@@ -246,6 +261,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
         // A file is always a single JSON value. It cannot supply command fields.
         Json j;
         ImportStats stats;
+        std::vector<Text> imported;
         stats.originals=command.rfind("MEDIA!\n",0)==0;
         if(stats.originals || command.rfind("IMPORT\n",0)==0 || command.rfind("LOCKED\n",0)==0) {
             Text password;
@@ -551,12 +567,14 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                 require(j.at("backup").dump().size()<=MaxFile);
                 if(j.at("backup").value("format","")=="my-grok-config"){
                     applyConfiguration(d,j.at("backup"));
+                    const auto& entries=j.at("backup").at("accounts");
+                    for(auto it=entries.begin();it!=entries.end();++it) imported.push_back(it.key());
                     auto result=snapshot(d,"","",0);
-                    result["summary"]="配置已按账号 ID 合并，保留对话和本机凭据。请核对导入的提示词。";
+                    reportImport(result,imported,"config","配置已按账号 ID 合并，保留对话和本机凭据。请核对导入的提示词。");
                     d.exec("COMMIT");
                     return result;
                 }
-                owner=restore(d,j.at("backup"),stats); chat.clear();
+                owner=restore(d,j.at("backup"),stats,imported); chat.clear();
             } else if(op=="organize") {
                 organize(d,owner,j);
                 page=0;
@@ -616,7 +634,7 @@ Json run(const Text& dbPath,const Text& command,const Vault& vault,const Sink& e
                                   snapshot(d,owner,chat,0);
         if(op=="deleteTurn" && result.at("turns").empty() && !j.value("before","").empty())
             result=snapshot(d,owner,chat,page,j.value("search",""));
-        if(op=="import") result["summary"]=stats.summary();
+        if(op=="import") reportImport(result,imported,"backup",stats.summary());
         if(!warning.empty()) result["warning"]=warning;
         if(cleanupFailed) result["warning"]="对话已保存，临时文档删除失败，请在官方文件管理中核对";
         d.exec("COMMIT");

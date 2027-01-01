@@ -31,6 +31,17 @@ class ClientTest {
         ui.onNodeWithText("返回账号").performScrollTo().performClick()
         ui.onNodeWithText("仅导出配置").performScrollTo().performClick()
         ui.onNodeWithText("明文导出").assertIsEnabled()
+        val password = ui.onNodeWithText("备份密码（可选）")
+        password.performScrollTo().performTextInput("界".repeat(4))
+        ui.onNodeWithText("12 / 256 个 UTF-8 字节").assertExists()
+        val confirmation = ui.onNodeWithText("确认密码")
+        confirmation.performScrollTo().performTextInput("different")
+        ui.onNodeWithText("两次输入的密码不一致").assertExists()
+        ui.onNodeWithText("加密导出").assertIsNotEnabled()
+        password.performScrollTo().performTextClearance()
+        ui.onNodeWithText("明文导出").assertIsNotEnabled()
+        confirmation.performScrollTo().performTextClearance()
+        ui.onNodeWithText("明文导出").assertIsEnabled()
         ui.onNodeWithText("取消").performClick()
         ui.onNodeWithText("外观与快捷开场").performScrollTo().performClick()
         ui.onNodeWithText("深色").performClick()
@@ -564,5 +575,136 @@ class ClientTest {
             Assert.assertEquals("Pinned", extra.getString("note"))
             Assert.assertTrue(client.current!!.getBoolean("web"))
         }
+        checkAccountFilters(client)
+        checkHistorySearch(client)
+        checkLongModelList(client, view.getString("owner"))
+        checkImportReview(client)
+    }
+
+    private fun checkImportReview(client: Client) {
+        val file = ui.activity.cacheDir.resolve("review-test.json")
+        try {
+            file.writeText("""{"format":"my-grok-native","version":1,"accounts":[
+                {"web":true,"name":"Review Web","model":"grok-web","proxy":"","chats":[]},
+                {"name":"Review API","model":"grok-4.7","proxy":"","chats":[]},
+                {"chatgpt":true,"name":"Review ChatGPT","model":"test","proxy":"","chats":[]}
+            ]}""")
+            ui.runOnIdle { client.execute(command("import"), android.net.Uri.fromFile(file)) }
+            ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "importReview" }
+            ui.onNodeWithText("备份已追加").assertExists()
+            ui.onNodeWithText("本次导入 3 个账号").assertExists()
+            ui.onNodeWithText("可使用 1 · 待设置 2").assertExists()
+            ui.onNodeWithText("Review ChatGPT").performScrollTo().performClick()
+            ui.onNodeWithText("Continue with ChatGPT").assertExists()
+            ui.onNodeWithText("取消").performScrollTo().performClick()
+            ui.onNodeWithText("稍后设置").performScrollTo().performClick()
+            ui.onNodeWithText("查看上次导入").performScrollTo().performClick()
+            ui.onNodeWithText("Review API").performScrollTo().performClick()
+            ui.onNodeWithText("保存账号").assertIsNotEnabled()
+            ui.onNodeWithText("API Key").performScrollTo().performTextInput("test-fixture")
+            ui.onNodeWithText("保存账号").performScrollTo().performClick()
+            ui.waitUntil(15000) { client.busy.isEmpty() && client.panel == "importReview" }
+            ui.onNodeWithText("可使用 2 · 待设置 1").assertExists()
+            ui.onNodeWithText("Review API").assertDoesNotExist()
+            ui.onNodeWithText("完成").performScrollTo().performClick()
+            ui.runOnIdle {
+                Assert.assertEquals("", client.panel)
+                Assert.assertEquals("", client.error)
+                Assert.assertEquals("Review Web", client.current!!.getString("name"))
+                Assert.assertNull(client.importReview)
+            }
+        } finally { file.delete() }
+    }
+
+    private fun checkAccountFilters(client: Client) {
+        val current = ui.runOnIdle { client.current!!.getString("name") }
+        val field = ui.onNodeWithText("搜索账号、分组、备注、模型或连接方式")
+        ui.onNodeWithText("Mobile").performScrollTo().performClick()
+        field.performScrollTo().performClick().performTextReplacement("  eXtra   PINNED  ").performImeAction()
+        ui.onNodeWithText("全部 1").assertExists()
+        ui.onNodeWithText("待设置 1").performScrollTo().performClick()
+        ui.onNodeWithText("★ Extra").assertExists()
+        ui.onNodeWithText("可使用 0").performScrollTo().performClick()
+        ui.onNodeWithText("没有匹配的账号").assertExists()
+        ui.onNodeWithText("清空筛选").performScrollTo().performClick()
+        // Reset clears the group, query and status together. A web record is usable without an API model.
+        ui.onNodeWithText("★ Extra").assertExists()
+        field.performScrollTo().performClick().performTextReplacement("官网 手动记录").performImeAction()
+        ui.onNodeWithText("可使用 1").performScrollTo().performClick()
+        ui.onNodeWithText("当前 · $current").performScrollTo().performClick()
+        ui.runOnIdle { Assert.assertEquals("", client.panel) }
+    }
+
+    private fun checkHistorySearch(client: Client) {
+        fun awaitResults(query: String, folder: String, count: Int) {
+            ui.waitUntil(15000) {
+                client.busy.isEmpty() && client.panel == "history" && client.state.optString("search") == query &&
+                    client.state.optString("folder") == folder && client.state.getJSONArray("chats").length() == count
+            }
+        }
+        ui.onNodeWithText("历史").performClick()
+        ui.onNodeWithText("全部  ▾").performScrollTo().performClick()
+        ui.onNodeWithText("未分类").performScrollTo().performClick()
+        awaitResults("", "-", 1)
+        val field = ui.onNodeWithText("搜索标题或正文")
+        field.performScrollTo().performTextReplacement("界".repeat(86))
+        ui.onNodeWithText("最多 256 个 UTF-8 字节").assertExists()
+        ui.onNodeWithText("搜索").assertIsNotEnabled()
+        ui.onNodeWithText("清除").performScrollTo().performClick()
+        ui.onNodeWithText("批量整理").assertIsEnabled()
+        field.performScrollTo().performClick().performTextReplacement("  OFFLINE ANSWER  ")
+        ui.onNodeWithText("批量整理").assertIsNotEnabled()
+        field.performImeAction()
+        awaitResults("OFFLINE ANSWER", "-", 1)
+        ui.onNodeWithText("清除").performScrollTo().performClick()
+        awaitResults("", "-", 1)
+        field.performScrollTo().performTextReplacement("no-such-history-row")
+        ui.onNodeWithText("搜索").performScrollTo().performClick()
+        awaitResults("no-such-history-row", "-", 0)
+        ui.onNodeWithText("当前范围没有匹配的对话").assertExists()
+        ui.onNodeWithText("重置筛选").performScrollTo().performClick()
+        awaitResults("", "", 1)
+        ui.onNodeWithText("重置筛选").assertDoesNotExist()
+        ui.onNodeWithText("批量整理").performScrollTo().assertIsEnabled().performClick()
+        ui.onNodeWithText("全选本页").performScrollTo().performClick()
+        ui.onNodeWithText("已选 1 条").assertExists()
+        ui.onNodeWithText("清空选择").performScrollTo().performClick()
+        ui.onNodeWithText("移动到…").assertIsNotEnabled()
+        ui.onNodeWithText("取消选择").performScrollTo().performClick()
+        ui.runOnIdle { client.panel = "" }
+    }
+
+    private fun checkLongModelList(client: Client, apiOwner: String) {
+        val previous = ui.runOnIdle { client.owner to client.chat }
+        ui.runOnIdle { client.view(apiOwner) }
+        ui.waitUntil(15000) { client.busy.isEmpty() && client.owner == apiOwner }
+        ui.runOnIdle {
+            // Exercise the same catalog state as a refresh without issuing a network request.
+            client.models = (1..27).map { "qa-catalog-$it" } + listOf("  qa-catalog-27  ", "")
+            client.modelNames = JSONObject().put("qa-catalog-27", "Demo Vision")
+            client.panel = "models"
+        }
+        val field = ui.onNodeWithText("搜索或输入模型 ID")
+        field.performScrollTo().performClick().performTextReplacement("qa-catalog-").performImeAction()
+        ui.onNodeWithText("显示 24 / 27 个模型").assertExists()
+        ui.onNodeWithText("Demo Vision").assertDoesNotExist()
+        ui.onNodeWithText("显示更多模型（还剩 3）").performScrollTo().performClick()
+        ui.onNodeWithText("显示 27 / 27 个模型").assertExists()
+        ui.onNodeWithText("Demo Vision").performScrollTo().assertIsDisplayed()
+        field.performScrollTo().performClick().performTextReplacement("VISION qa-catalog").performImeAction()
+        ui.onNodeWithText("显示 1 / 1 个模型").assertExists()
+        ui.onNodeWithText("qa-catalog-27").assertExists()
+        ui.onNodeWithText("使用输入的 ID").assertIsNotEnabled()
+        ui.onNodeWithText("只看收藏").performScrollTo().performClick()
+        ui.onNodeWithText("没有匹配的收藏模型").assertExists()
+        ui.onNodeWithText("清空筛选").performScrollTo().performClick()
+        field.performScrollTo().performClick().performTextReplacement("qa-catalog-").performImeAction()
+        ui.onNodeWithText("显示 24 / 27 个模型").assertExists()
+        ui.runOnIdle { client.view(previous.first, previous.second) }
+        ui.waitUntil(15000) {
+            client.busy.isEmpty() && client.owner == previous.first && client.chat == previous.second &&
+                client.panel.isEmpty()
+        }
+        ui.runOnIdle { Assert.assertEquals("", client.error) }
     }
 }

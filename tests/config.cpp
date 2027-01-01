@@ -20,12 +20,17 @@ int main(){
     auto file=exec(a,config).at("backup");
     CHECK(file.dump().find("private-")==Text::npos && file.dump().find("chats")==Text::npos);
     Json load={{"op","import"},{"backup",file}};
-    CHECK(exec(b,load).at("accounts").size()==2);
-    CHECK(exec(b,load).at("accounts").size()==2);
+    auto first=exec(b,load);
+    CHECK(first.at("accounts").size()==2 && first.at("importKind")=="config");
+    CHECK(first.at("importedAccounts").size()==2 && first.at("setupCount")==1);
+    auto again=exec(b,load);
+    CHECK(again.at("accounts").size()==2 && again.at("setupCount")==1);
+    CHECK(again.at("importedAccounts")==first.at("importedAccounts"));
     CHECK(exec(b,config).at("backup")==file);
     Json view={{"op","view"},{"owner",id}};
     CHECK(exec(b,view).at("context").at("review")==true && !exec(b,view).at("follow").get<bool>());
-    CHECK(exec(a,load).at("accounts").size()==2);
+    auto local=exec(a,load);
+    CHECK(local.at("accounts").size()==2 && local.at("setupCount")==0);
     CHECK(exec(a,view).at("context").at("review")==false);
     view["chat"]=thread;
     CHECK(exec(a,view).at("turns").size()==1);
@@ -42,6 +47,22 @@ int main(){
     rows[api.get<Text>()]["secret"]="not-allowed";
     CHECK(exec(a,load).contains("error"));
     CHECK(exec(a,config).at("backup")==file);
+    auto full=exec(a,{{"op","export"}}).at("backup");
+    auto appended=exec(b,{{"op","import"},{"backup",full}});
+    CHECK(appended.at("accounts").size()==4 && appended.at("importKind")=="backup");
+    CHECK(appended.at("setupCount")==1 && appended.at("importedAccounts").size()==2);
+    for(size_t i=0;i<2;++i) {
+        const auto& account=appended.at("accounts").at(i+2);
+        CHECK(appended.at("importedAccounts").at(i)==account.at("id"));
+        CHECK(account.at("id")!=id && account.at("id")!=api);
+        CHECK(account.at("name")==appended.at("accounts").at(i).at("name").get<Text>()+" (2)");
+    }
+    auto subset=exec(b,{{"op","import"},{"backup",exec(a,{{"op","export"},{"config",true},{"owner",id}}).at("backup")}});
+    CHECK(subset.at("setupCount")==0 && subset.at("importedAccounts")==Json::array({id}));
+    full["accounts"][1]["model"]="bad model";
+    auto rejected=exec(b,{{"op","import"},{"backup",full}});
+    CHECK(rejected.contains("error") && !rejected.contains("importedAccounts"));
+    CHECK(exec(b,{{"op","view"}}).at("accounts").size()==4);
     for(auto url:{"http://localhost/config","https://user@example.org/file","https://server/root/","https://server/file?token=bad"}){
         CHECK(exec(a,{{"op","dav"},{"action","check"},{"url",url},{"user",""},{"auth",""},{"password","test-password"}}).contains("error"));
     }
